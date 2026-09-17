@@ -1,0 +1,104 @@
+{
+  "name": "isentinel",
+  "displayName": "iSentinel",
+  "description": "Security analysis extension for detecting vulnerabilities in iOS IPA files",
+  "version": "1.0.0",
+  "publisher": "isentinel-research",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "iOS",
+    "security",
+    "IPA",
+    "mobile",
+    "vulnerability"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:isentinel.openDashboard",
+    "onCommand:isentinel.analyze",
+    "onCommand:isentinel.analyzeWorkspace",
+    "onCommand:isentinel.scanSample"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "isentinel.openDashboard",
+        "title": "Open Security Dashboard",
+        "category": "iSentinel",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "isentinel.analyze",
+        "title": "Analyze iOS IPA File",
+        "category": "iSentinel",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "isentinel.analyzeWorkspace",
+        "title": "Analyze IPA in Workspace",
+        "category": "iSentinel",
+        "icon": "$(search)"
+      },
+      {
+        "command": "isentinel.scanSample",
+        "title": "Scan Sample Vulnerable IPA (VulnApp.ipa)",
+        "category": "iSentinel",
+        "icon": "$(beaker)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "isentinel.openDashboard",
+          "group": "navigation"
+        }
+      ],
+      "explorer/context": [
+        {
+          "when": "resourceExtname == .ipa",
+          "command": "isentinel.analyze",
+          "group": "navigation"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "isentinel.openDashboard",
+        "key": "alt+s",
+        "mac": "alt+s"
+      },
+      {
+        "command": "isentinel.openDashboard",
+        "key": "ctrl+alt+s",
+        "mac": "cmd+alt+s"
+      },
+      {
+        "command": "isentinel.openDashboard",
+        "key": "alt+i",
+        "mac": "alt+i"
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "pretest": "npm run compile",
+    "lint": "eslint src --ext ts",
+    "package": "npx vsce package"
+  },
+  "devDependencies": {
+    "@types/adm-zip": "^0.5.5",
+    "@types/node": "18.x",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.3.3"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.10"
+  }
+}

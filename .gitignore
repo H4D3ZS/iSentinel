@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Python cache & virtualenvs
+__pycache__/
+*.pyc
+.env
+.venv/
+
+# Large commercial binary IPAs (> 100 MB / proprietary)
+# (Preserve synthetic benchmark VulnApp.ipa)
+out/test-fixtures/*.ipa
+!out/test-fixtures/VulnApp.ipa
+out/test-fixtures/*.html
+*.ipa
+!out/test-fixtures/VulnApp.ipa
+
+# Temporary files & logs
+*.log
+.DS_Store
+Thumbs.db
+*.vsix

@@ -1,0 +1,148 @@
+import socket
+import struct
+import plistlib
+import os
+import sys
+import tarfile
+import zipfile
+import tempfile
+import shutil
+import time
+import paramiko
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pull_app_usb import get_device_id, open_usbmux_channel
+
+USER_APP_NAMES = {
+    'ChatGPT.app',
+    'Claude.app',
+    'GCash.app',
+    'BankPH.app',
+    'Grab.app',
+    'Canva.app',
+    'Threads.app',
+    'pinduoduo.app',
+    'Sileo.app',
+    'NewTerm.app',
+    'RootHide.app',
+    'Runner.app',
+    'Temu.app',
+    'Relaxin.app'
+}
+
+def dump_single_app(ssh, transport, app_path, output_dir):
+    app_name = os.path.basename(app_path)
+    clean_name = os.path.splitext(app_name)[0]
+    parent_dir = os.path.dirname(app_path)
+    remote_tar = f"/tmp/{clean_name}.tar"
+    final_ipa_path = os.path.join(output_dir, f"{clean_name}.ipa")
+
+    print(f"\n==================================================")
+    print(f"[*] Processing: {app_name} from {parent_dir}")
+    print(f"==================================================")
+
+    # 1. Tar on device
+    print(f"[*] Creating tarball on device: {remote_tar}...")
+    pkg_cmd = f"rm -f '{remote_tar}' && tar -cf '{remote_tar}' -C '{parent_dir}' '{app_name}'"
+    stdin, stdout, stderr = ssh.exec_command(pkg_cmd)
+    exit_status = stdout.channel.recv_exit_status()
+    if exit_status != 0:
+        err = stderr.read().decode('utf-8', errors='ignore')
+        print(f"[!] Error creating tar on device: {err}")
+        return None
+
+    # Get size
+    stdin, stdout, stderr = ssh.exec_command(f"ls -l '{remote_tar}' | awk '{{print $5}}'")
+    remote_size = stdout.read().decode().strip()
+    try:
+        size_mb = float(remote_size) / (1024 * 1024)
+        print(f"[+] Remote archive created: {size_mb:.2f} MB ({remote_size} bytes)")
+    except Exception:
+        print(f"[+] Remote archive created: {remote_size} bytes")
+
+    temp_dir = tempfile.mkdtemp(prefix=f'isentinel_{clean_name}_')
+    local_tar = os.path.join(temp_dir, f"{clean_name}.tar")
+
+    print(f"[*] Transferring over USB (SFTP)...")
+    sftp = paramiko.SFTPClient.from_transport(transport)
+    sftp.get(remote_tar, local_tar)
+    ssh.exec_command(f"rm -f '{remote_tar}'")
+    sftp.close()
+
+    print(f"[*] Packaging directly from tar into standard IPA (Payload/{app_name})...")
+    with tarfile.open(local_tar, 'r') as tar, zipfile.ZipFile(final_ipa_path, 'w', compression=zipfile.ZIP_DEFLATED) as zip_file:
+        for member in tar.getmembers():
+            if member.isfile():
+                f = tar.extractfile(member)
+                if f:
+                    # Target path inside IPA must be Payload/<app_name>/...
+                    norm_name = member.name.replace('\\', '/').lstrip('/')
+                    if norm_name.startswith(app_name + '/'):
+                        zip_path = f"Payload/{norm_name}"
+                    elif norm_name == app_name:
+                        zip_path = f"Payload/{app_name}"
+                    else:
+                        zip_path = f"Payload/{app_name}/{norm_name}"
+                    zip_file.writestr(zip_path, f.read())
+
+    shutil.rmtree(temp_dir, ignore_errors=True)
+    final_size_mb = os.path.getsize(final_ipa_path) / (1024 * 1024)
+    print(f"[+] Successfully saved: {final_ipa_path} ({final_size_mb:.2f} MB)")
+    return final_ipa_path
+
+def main():
+    dev_id = get_device_id()
+    print(f"[*] Connecting to iPhone XR (Device ID: {dev_id})...")
+    sock = open_usbmux_channel(dev_id, 22)
+    transport = paramiko.Transport(sock)
+    transport.start_client()
+    transport.auth_password('mobile', 'Programming123')
+
+    ssh = paramiko.SSHClient()
+    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    ssh._transport = transport
+
+    # Find user apps
+    cmd = "find /private/var/containers/Bundle/Application /var/jb/Applications -maxdepth 2 -name '*.app'"
+    stdin, stdout, stderr = ssh.exec_command(cmd)
+    all_app_paths = [l.strip() for l in stdout.readlines() if l.strip()]
+
+    target_apps = []
+    for p in all_app_paths:
+        name = os.path.basename(p)
+        if name in USER_APP_NAMES:
+            target_apps.append(p)
+
+    out_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'out', 'test-fixtures')
+    os.makedirs(out_dir, exist_ok=True)
+
+    print(f"\n[+] Found {len(target_apps)} target user/downloaded apps on device:")
+    for i, p in enumerate(target_apps):
+        name = os.path.basename(p)
+        clean = os.path.splitext(name)[0]
+        exists = os.path.exists(os.path.join(out_dir, f"{clean}.ipa"))
+        status = "(Already extracted)" if exists else "(New to download)"
+        print(f"  [{i+1}] {name:<18} {status:<24} {p}")
+
+    # Prioritize apps not yet extracted
+    new_apps = [p for p in target_apps if not os.path.exists(os.path.join(out_dir, f"{os.path.splitext(os.path.basename(p))[0]}.ipa"))]
+    print(f"\n[*] Apps to extract now: {len(new_apps)}")
+
+    extracted_ipas = []
+    for app_path in new_apps:
+        try:
+            ipa = dump_single_app(ssh, transport, app_path, out_dir)
+            if ipa:
+                extracted_ipas.append(ipa)
+        except Exception as e:
+            print(f"[!] Failed to extract {app_path}: {e}")
+
+    print(f"\n==================================================")
+    print(f"[+] All requested app extractions complete!")
+    print(f"[+] Total new IPAs extracted: {len(extracted_ipas)}")
+    for ipa in extracted_ipas:
+        print(f"  • {os.path.basename(ipa)} ({os.path.getsize(ipa)/(1024*1024):.2f} MB)")
+    print(f"==================================================")
+
+if __name__ == '__main__':
+    main()

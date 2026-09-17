@@ -1,0 +1,8 @@
+.vscode/**
+src/**
+.vscode-test/**
+*.vsix
+tsconfig.json
+verify.js
+out/test/**
+out/test-fixtures/**
