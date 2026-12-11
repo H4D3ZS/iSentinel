@@ -1,3 +1,6 @@
+# NOTE: This helper pulls installed apps from a test iPhone over USB. The thesis evaluation is
+# limited to open-source apps (see Legal and Ethical Considerations), so use it only for apps
+# you built yourselves, never App Store apps you do not own the rights to.
 import socket
 import struct
 import plistlib
@@ -6,7 +9,7 @@ import sys
 import paramiko
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pull_app_usb import get_device_id, open_usbmux_channel
+from pull_app_usb import get_device_id, open_usbmux_channel, device_password
 
 def main():
     dev_id = get_device_id()
@@ -14,7 +17,7 @@ def main():
     sock = open_usbmux_channel(dev_id, 22)
     transport = paramiko.Transport(sock)
     transport.start_client()
-    transport.auth_password('mobile', 'Programming123')
+    transport.auth_password('mobile', device_password())
 
     ssh = paramiko.SSHClient()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())

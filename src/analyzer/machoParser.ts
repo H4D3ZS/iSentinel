@@ -174,3 +174,27 @@ export function parseMachoBinary(binaryPath: string): MachoAnalysis {
 
   return result;
 }
+
+/**
+ * Returns the XML entitlements embedded in the code signature (CSMAGIC_EMBEDDED_ENTITLEMENTS,
+ * 0xfade7171), or '' when the binary is unsigned. Searching for the blob magic works for
+ * thin and fat binaries alike.
+ */
+export function extractEntitlementsXml(binaryPath: string): string {
+  try {
+    const buf = fs.readFileSync(binaryPath);
+    const magic = Buffer.from([0xfa, 0xde, 0x71, 0x71]);
+    let idx = buf.indexOf(magic);
+    while (idx !== -1 && idx + 8 <= buf.length) {
+      const length = buf.readUInt32BE(idx + 4);
+      if (length > 8 && idx + length <= buf.length) {
+        const xml = buf.toString('utf-8', idx + 8, idx + length);
+        if (xml.trimStart().startsWith('<?xml') && xml.includes('</plist>')) {
+          return xml;
+        }
+      }
+      idx = buf.indexOf(magic, idx + 4);
+    }
+  } catch {}
+  return '';
+}

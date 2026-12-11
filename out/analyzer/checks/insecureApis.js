@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.checkInsecureApis = checkInsecureApis;
+const textScan_1 = require("../textScan");
 function checkInsecureApis(binaryStrings) {
     const findings = [];
     const text = binaryStrings.join('\n');
@@ -21,7 +22,7 @@ function checkInsecureApis(binaryStrings) {
     const detectedBanned = [];
     for (const item of bannedFunctions) {
         // Check symbol names with leading underscore and standalone call patterns
-        if (text.includes(item.name) || binaryStrings.some(s => s === item.func || s === item.name)) {
+        if ((0, textScan_1.hasSymbol)(text, item.name)) {
             detectedBanned.push(`${item.func} (${item.cwe})`);
         }
     }
@@ -36,14 +37,14 @@ function checkInsecureApis(binaryStrings) {
             location: 'Application Mach-O Binary Import Symbols',
             recommendation: 'Replace legacy C functions with safe, bounded alternatives: use strlcpy/strncpy_s instead of strcpy, snprintf instead of sprintf, and fgets instead of gets.',
             cwe: 'CWE-676: Use of Potentially Dangerous Function',
-            owasp: 'M7: Client Code Quality'
+            owasp: 'M4: Insufficient Input/Output Validation'
         });
     }
     // 2. Command Execution & Process Invocation
     const commandFunctions = ['_system', '_popen', '_execl', '_execve', '_execvp'];
     const detectedCommand = [];
     for (const cmd of commandFunctions) {
-        if (text.includes(cmd) || binaryStrings.some(s => s === cmd || s === cmd.substring(1))) {
+        if ((0, textScan_1.hasSymbol)(text, cmd)) {
             detectedCommand.push(cmd.substring(1));
         }
     }
@@ -58,7 +59,7 @@ function checkInsecureApis(binaryStrings) {
             location: 'Application Mach-O Binary Import Symbols',
             recommendation: 'Avoid spawning subshells or executing system binaries. Use native iOS Objective-C / Swift APIs or secure IPC protocols instead of system() or popen().',
             cwe: 'CWE-78: Improper Neutralization of Special Elements used in an OS Command',
-            owasp: 'M7: Client Code Quality'
+            owasp: 'M4: Insufficient Input/Output Validation'
         });
     }
     return findings;

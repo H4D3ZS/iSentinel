@@ -26,7 +26,7 @@ export function checkBinaryProtections(
       location: 'Application Mach-O Binary Header',
       recommendation: 'In Xcode Build Settings, set "Generate Position-Dependent Code" to NO (or add -fPIE to compiler flags and -pie to linker flags).',
       cwe: 'CWE-119: Improper Restriction of Operations within the Bounds of a Memory Buffer',
-      owasp: 'M7: Client Code Quality'
+      owasp: 'M7: Insufficient Binary Protections'
     });
   }
 
@@ -42,7 +42,7 @@ export function checkBinaryProtections(
       location: 'Application Mach-O Binary Symbols',
       recommendation: 'Compile the application with the -fstack-protector-all or -fstack-protector-strong compiler flag in Xcode.',
       cwe: 'CWE-121: Stack-based Buffer Overflow',
-      owasp: 'M7: Client Code Quality'
+      owasp: 'M7: Insufficient Binary Protections'
     });
   }
 
@@ -58,7 +58,7 @@ export function checkBinaryProtections(
       location: 'Application Mach-O Binary Symbols',
       recommendation: 'Enable Automatic Reference Counting in Xcode Build Settings by setting "Objective-C Automatic Reference Counting" (CLANG_ENABLE_OBJC_ARC) to YES.',
       cwe: 'CWE-416: Use After Free',
-      owasp: 'M7: Client Code Quality'
+      owasp: 'M7: Insufficient Binary Protections'
     });
   }
 
@@ -74,7 +74,7 @@ export function checkBinaryProtections(
       location: 'Application Mach-O Binary Header (LC_ENCRYPTION_INFO)',
       recommendation: 'Applications distributed via the App Store are automatically FairPlay encrypted. Ensure proprietary logic and keys are not hardcoded in the binary.',
       cwe: 'CWE-311: Missing Encryption of Sensitive Data',
-      owasp: 'M1: Improper Platform Usage'
+      owasp: 'M8: Security Misconfiguration'
     });
   }
 
@@ -90,7 +90,7 @@ export function checkBinaryProtections(
       location: 'Application Mach-O Binary Symbol Table',
       recommendation: 'In Xcode Build Settings, set "Strip Debug Symbols During Copy" (COPY_PHASE_STRIP) to YES and "Deployment Postprocessing" to YES for Release builds.',
       cwe: 'CWE-215: Insertion of Information into Debug Code',
-      owasp: 'M7: Client Code Quality'
+      owasp: 'M7: Insufficient Binary Protections'
     });
   }
 
@@ -106,7 +106,7 @@ export function checkBinaryProtections(
       location: 'Application Mach-O Binary Load Commands',
       recommendation: 'Add the linker flag -Wl,-sectcreate,__RESTRICT,__restrict,/dev/null in Xcode Other Linker Flags.',
       cwe: 'CWE-426: Untrusted Search Path',
-      owasp: 'M1: Improper Platform Usage'
+      owasp: 'M8: Security Misconfiguration'
     });
   }
 
@@ -122,7 +122,7 @@ export function checkBinaryProtections(
       location: 'Application Mach-O Binary Load Commands (LC_RPATH)',
       recommendation: 'Ensure @rpath configurations only point to trusted, internal bundle locations (@executable_path/Frameworks). Avoid relative paths that resolve outside the application sandbox.',
       cwe: 'CWE-426: Untrusted Search Path',
-      owasp: 'M1: Improper Platform Usage'
+      owasp: 'M8: Security Misconfiguration'
     });
   }
 

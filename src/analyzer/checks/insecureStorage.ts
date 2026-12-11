@@ -1,277 +1,418 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { Finding } from '../models';
-import { parseSimplePlist, readPlistAsText } from '../ipaExtractor';
+import { Finding, BinarySource } from '../models';
+import { parseSimplePlist, readPlistAsText, relativeTo } from '../ipaExtractor';
+import { readTextFile, lineAt, lineText, SOURCE_CODE_EXTENSIONS, isTestOrDocPath, isPlaceholder, isInComment, callArgs } from '../textScan';
 
-let counter = 0;
-function nextId(): string {
-  return `IS-${String(++counter).padStart(3, '0')}`;
+/**
+ * Insecure Data Storage Detection Module (thesis Scope, submodules):
+ *   iOS NSUserDefaults Detection          -> IS-001
+ *   Keychain Configuration Detection      -> IS-002
+ *   Unencrypted Database Detection        -> IS-003
+ *   (sensitive values in bundled plists)  -> IS-004
+ *   Data Protection entitlement           -> IS-005
+ *   File-Sharing Configuration Detection  -> IS-006
+ *   Android SharedPreferences Detection   -> IS-007 (source code only)
+ *   Android backup of app data            -> IS-008 (android:allowBackup="true")
+ *   iOS files written without protection  -> IS-009 (source code only)
+ *   Sensitive values written to logs     -> IS-010 (source code only)
+ *
+ * Token-like keys (token, jwt, session, auth...) written to these stores at runtime are reported
+ * once, by the API & Network module as API-013 "Insecure API Token Storage".
+ */
+
+const MASVS_STORAGE = 'MASVS-STORAGE-1';
+
+const TOKEN_KEY = /(^|[^a-z])(access_?token|auth_?token|refresh_?token|id_?token|token|jwt|bearer|session(_?id)?|auth)([^a-z]|$)/i;
+const SENSITIVE_KEY = /(^|[^a-z])(password|passwd|passcode|secret|api_?key|private_?key|credential|pin|ssn|social_?security|credit_?card|card_?number|cvv)([^a-z]|$)/i;
+
+/** Splits camelCase so word boundaries work on keys like "userPassword" or "authToken". */
+function normaliseKey(key: string): string {
+  return key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
 }
 
-const SENSITIVE_KEY_PATTERNS = [
-  /password/i, /passwd/i, /secret/i, /token/i, /api[_-]?key/i,
-  /auth/i, /credential/i, /private/i, /pin/i, /ssn/i,
-  /social.?security/i, /credit.?card/i, /cvv/i, /dob/i
+export type KeyKind = 'token' | 'sensitive' | 'none';
+
+export function classifyStorageKey(key: string): KeyKind {
+  const k = normaliseKey(key);
+  if (TOKEN_KEY.test(k)) { return 'token'; }
+  if (SENSITIVE_KEY.test(k)) { return 'sensitive'; }
+  return 'none';
+}
+
+/** A key/value write to a plaintext store found in source code. Shared with the API module. */
+export interface StorageWrite {
+  store: 'UserDefaults' | 'SharedPreferences';
+  key: string;
+  kind: KeyKind;
+  file: string;
+  line?: number;
+  evidence: string;
+}
+
+const STORAGE_WRITE_PATTERNS: { store: StorageWrite['store']; pattern: RegExp }[] = [
+  // Swift: UserDefaults.standard.set(value, forKey: "key") and custom suites
+  { store: 'UserDefaults', pattern: /UserDefaults(?:\.standard|\(suiteName:[^)]*\)!?)\.set(?:Value)?\([^\n]*?forKey:\s*"([^"]+)"/g },
+  // Swift: let defaults = UserDefaults.standard; defaults.set(x, forKey: "key")
+  { store: 'UserDefaults', pattern: /\bdefaults\.set(?:Value)?\([^\n]*?forKey:\s*"([^"]+)"/g },
+  // SwiftUI property wrapper
+  { store: 'UserDefaults', pattern: /@AppStorage\(\s*"([^"]+)"/g },
+  // Objective-C
+  { store: 'UserDefaults', pattern: /\[\s*(?:\[NSUserDefaults\s+standardUserDefaults\]|defaults)\s+set\w*:[^\n]*?forKey:\s*@"([^"]+)"/g },
+  // Android Java/Kotlin: prefs.edit().putString("key", value)
+  { store: 'SharedPreferences', pattern: /\.put(?:String|StringSet|Int|Long|Boolean|Float)\(\s*"([^"]+)"/g }
 ];
 
-function looksLikeSensitiveKey(key: string): boolean {
-  return SENSITIVE_KEY_PATTERNS.some(p => p.test(key));
+export function findStorageWrites(allFilePaths: string[], rootDir: string): StorageWrite[] {
+  const writes: StorageWrite[] = [];
+  for (const filePath of allFilePaths) {
+    if (!SOURCE_CODE_EXTENSIONS.has(path.extname(filePath).toLowerCase())) { continue; }
+    const content = readTextFile(filePath);
+    if (content === null) { continue; }
+    const rel = relativeTo(rootDir, filePath);
+    const isAndroidFile = /\.(java|kt)$/i.test(filePath);
+    const usesSharedPrefs = /SharedPreferences|getSharedPreferences|PreferenceManager/.test(content);
+    // EncryptedSharedPreferences encrypts values, so writes in that file are not plaintext.
+    const usesEncryptedPrefs = /EncryptedSharedPreferences/.test(content);
+
+    for (const { store, pattern } of STORAGE_WRITE_PATTERNS) {
+      if (store === 'SharedPreferences' && (!isAndroidFile || !usesSharedPrefs || usesEncryptedPrefs)) { continue; }
+      pattern.lastIndex = 0;
+      for (const m of content.matchAll(pattern)) {
+        const key = m[1];
+        const kind = classifyStorageKey(key);
+        if (kind === 'none') { continue; }
+        const line = lineAt(content, m.index || 0);
+        writes.push({ store, key, kind, file: rel, line, evidence: lineText(content, line).slice(0, 200) });
+      }
+    }
+  }
+  return writes;
 }
 
 export function checkInsecureStorage(
   infoPlistPath: string | null,
   allPlistPaths: string[],
   allFilePaths: string[],
-  appDir: string,
-  binaryStrings: string[]
+  rootDir: string,
+  binarySources: BinarySource[],
+  entitlementsXml: string,
+  storageWrites: StorageWrite[]
 ): Finding[] {
   const findings: Finding[] = [];
 
-  checkAtsExceptions(infoPlistPath, findings);
-  checkNSUserDefaults(allFilePaths, binaryStrings, findings);
-  checkWeakKeychainAccessibility(binaryStrings, findings);
-  checkUnencryptedDatabases(allFilePaths, findings);
-  checkSensitivePlists(allPlistPaths, infoPlistPath, findings);
-  checkMissingDataProtection(infoPlistPath, findings);
-  checkBackupFlag(infoPlistPath, findings);
+  reportSensitiveWrites(storageWrites, findings);
+  checkWeakKeychainAccessibility(allFilePaths, rootDir, binarySources, findings);
+  checkUnencryptedDatabases(allFilePaths, rootDir, findings);
+  checkSensitivePlists(allPlistPaths, infoPlistPath, rootDir, findings);
+  checkMissingDataProtection(entitlementsXml, findings);
+  checkFileSharing(infoPlistPath, rootDir, findings);
+  checkAndroidBackup(allFilePaths, rootDir, findings);
+  checkNoFileProtection(allFilePaths, rootDir, findings);
+  checkSensitiveLogging(allFilePaths, rootDir, findings);
 
   return findings;
 }
 
-function checkAtsExceptions(infoPlistPath: string | null, findings: Finding[]): void {
-  if (!infoPlistPath) { return; }
-  const content = readPlistAsText(infoPlistPath);
-  const relPath = 'Payload/*.app/Info.plist';
-
-  if (/NSAllowsArbitraryLoads\s*<\/key>\s*<true\s*\/>/.test(content)) {
+function reportSensitiveWrites(writes: StorageWrite[], findings: Finding[]): void {
+  for (const w of writes) {
+    if (w.kind !== 'sensitive') { continue; }
+    const ios = w.store === 'UserDefaults';
     findings.push({
-      id: nextId(),
+      id: ios ? 'IS-001' : 'IS-007',
+      ruleId: ios ? 'IS-001' : 'IS-007',
       category: 'INSECURE_STORAGE',
-      title: 'App Transport Security Fully Disabled',
-      severity: 'CRITICAL',
-      description: 'NSAllowsArbitraryLoads is set to true in Info.plist, completely disabling App Transport Security (ATS). This allows all HTTP connections without encryption.',
-      evidence: 'NSAllowsArbitraryLoads: true',
-      location: relPath,
-      recommendation: 'Remove NSAllowsArbitraryLoads or set it to false. Ensure all connections use HTTPS. If third-party domains require HTTP, use NSExceptionDomains for specific domains only.',
-      cwe: 'CWE-319',
-      owasp: 'M3: Insecure Communication'
-    });
-  }
-
-  if (/NSAllowsArbitraryLoadsForMedia\s*<\/key>\s*<true\s*\/>/.test(content)) {
-    findings.push({
-      id: nextId(),
-      category: 'INSECURE_STORAGE',
-      title: 'ATS Disabled for Media',
-      severity: 'MEDIUM',
-      description: 'NSAllowsArbitraryLoadsForMedia is enabled, allowing insecure HTTP for media content.',
-      evidence: 'NSAllowsArbitraryLoadsForMedia: true',
-      location: relPath,
-      recommendation: 'Serve all media content over HTTPS. Remove this exception unless absolutely required.',
-      cwe: 'CWE-319',
-      owasp: 'M3: Insecure Communication'
-    });
-  }
-
-  if (/NSAllowsArbitraryLoadsInWebContent\s*<\/key>\s*<true\s*\/>/.test(content)) {
-    findings.push({
-      id: nextId(),
-      category: 'INSECURE_STORAGE',
-      title: 'ATS Disabled for Web Content',
+      title: ios ? 'Sensitive Data Stored in UserDefaults' : 'Sensitive Data Stored in SharedPreferences',
       severity: 'HIGH',
-      description: 'NSAllowsArbitraryLoadsInWebContent is enabled, which bypasses ATS for WKWebView and SFSafariViewController content.',
-      evidence: 'NSAllowsArbitraryLoadsInWebContent: true',
-      location: relPath,
-      recommendation: 'Remove this exception. If web views must load mixed content, ensure all sensitive data transmission uses HTTPS.',
-      cwe: 'CWE-319',
-      owasp: 'M3: Insecure Communication'
-    });
-  }
-
-  const domainExceptionMatches = [...content.matchAll(/NSExceptionAllowsInsecureHTTPLoads\s*<\/key>\s*<true\s*\/>/g)];
-  if (domainExceptionMatches.length > 0) {
-    findings.push({
-      id: nextId(),
-      category: 'INSECURE_STORAGE',
-      title: 'Per-Domain ATS Exception Allows HTTP',
-      severity: 'HIGH',
-      description: `${domainExceptionMatches.length} domain(s) have NSExceptionAllowsInsecureHTTPLoads set to true, permitting unencrypted HTTP for those domains.`,
-      evidence: `NSExceptionAllowsInsecureHTTPLoads: true (${domainExceptionMatches.length} occurrence(s))`,
-      location: relPath,
-      recommendation: 'Migrate all listed domains to HTTPS and remove the HTTP exception. If a domain cannot support HTTPS, evaluate the risk of the data transmitted.',
-      cwe: 'CWE-319',
-      owasp: 'M3: Insecure Communication'
+      confidence: isTestOrDocPath(w.file) ? 'LOW' : 'MEDIUM',
+      description: ios
+        ? `A value under the key "${w.key}" is written to UserDefaults, a plaintext property list in the app container that is included in backups.`
+        : `A value under the key "${w.key}" is written to SharedPreferences, a plaintext XML file in the app's data directory.`,
+      evidence: w.evidence,
+      location: `${w.file}:${w.line}`,
+      file: w.file,
+      line: w.line,
+      recommendation: ios
+        ? 'Store passwords, keys and other secrets in the Keychain (kSecClassGenericPassword) instead of UserDefaults.'
+        : 'Store secrets with the Android Keystore, e.g. through EncryptedSharedPreferences or a Keystore-wrapped key.',
+      cwe: 'CWE-312: Cleartext Storage of Sensitive Information',
+      owasp: 'M9: Insecure Data Storage',
+      masvs: MASVS_STORAGE
     });
   }
 }
 
-function checkNSUserDefaults(allFilePaths: string[], binaryStrings: string[], findings: Finding[]): void {
-  const sensitiveUserDefaultsKeys: string[] = [];
-  const userDefaultsPattern = /\[NSUserDefaults\s+standardUserDefaults\].*?setObject:.*?forKey:@"([^"]+)"/g;
-  const swiftPattern = /UserDefaults\.standard\.set\([^,]+,\s*forKey:\s*"([^"]+)"\)/g;
+const WEAK_KEYCHAIN = /\b_?(kSecAttrAccessibleAlways(?:ThisDeviceOnly)?)\b/g;
 
-  const binaryText = binaryStrings.join('\n');
-
-  for (const match of [...binaryText.matchAll(userDefaultsPattern), ...binaryText.matchAll(swiftPattern)]) {
-    const key = match[1];
-    if (looksLikeSensitiveKey(key)) {
-      sensitiveUserDefaultsKeys.push(key);
-    }
-  }
-
-  for (const filePath of allFilePaths) {
-    const ext = path.extname(filePath).toLowerCase();
-    if (['.swift', '.m', '.h'].includes(ext)) {
-      try {
-        const content = fs.readFileSync(filePath, 'utf-8');
-        for (const match of [...content.matchAll(userDefaultsPattern), ...content.matchAll(swiftPattern)]) {
-          const key = match[1];
-          if (looksLikeSensitiveKey(key) && !sensitiveUserDefaultsKeys.includes(key)) {
-            sensitiveUserDefaultsKeys.push(key);
-          }
-        }
-      } catch {}
-    }
-  }
-
-  if (sensitiveUserDefaultsKeys.length > 0) {
+function checkWeakKeychainAccessibility(
+  allFilePaths: string[],
+  rootDir: string,
+  binarySources: BinarySource[],
+  findings: Finding[]
+): void {
+  const push = (attr: string, location: string, file: string, line: number | undefined, evidence: string) => {
     findings.push({
-      id: nextId(),
-      category: 'INSECURE_STORAGE',
-      title: 'Sensitive Data Stored in NSUserDefaults',
-      severity: 'HIGH',
-      description: 'Sensitive data (credentials, tokens, or private information) appears to be stored in NSUserDefaults, which is not encrypted and is accessible without authentication.',
-      evidence: `Keys found: ${sensitiveUserDefaultsKeys.slice(0, 5).join(', ')}${sensitiveUserDefaultsKeys.length > 5 ? ` (+${sensitiveUserDefaultsKeys.length - 5} more)` : ''}`,
-      location: 'Binary / Source files',
-      recommendation: 'Use the iOS Keychain to store sensitive values. NSUserDefaults is a preference store, not a secure credential store.',
-      cwe: 'CWE-312',
-      owasp: 'M2: Insecure Data Storage'
-    });
-  }
-}
-
-function checkWeakKeychainAccessibility(binaryStrings: string[], findings: Finding[]): void {
-  const weakAttributes = [
-    { key: 'kSecAttrAccessibleAlways', label: 'kSecAttrAccessibleAlways' },
-    { key: 'kSecAttrAccessibleAlwaysThisDeviceOnly', label: 'kSecAttrAccessibleAlwaysThisDeviceOnly' }
-  ];
-
-  const binaryText = binaryStrings.join(' ');
-  const found: string[] = [];
-
-  for (const attr of weakAttributes) {
-    if (binaryText.includes(attr.key)) {
-      found.push(attr.label);
-    }
-  }
-
-  if (found.length > 0) {
-    findings.push({
-      id: nextId(),
+      id: 'IS-002',
+      ruleId: 'IS-002',
       category: 'INSECURE_STORAGE',
       title: 'Weak Keychain Accessibility Attribute',
-      severity: 'HIGH',
-      description: 'The application uses weak Keychain accessibility attributes that allow data to be accessed even when the device is locked, potentially exposing sensitive Keychain items.',
-      evidence: `Attributes detected: ${found.join(', ')}`,
-      location: 'Binary (Mach-O strings)',
-      recommendation: 'Use kSecAttrAccessibleWhenUnlocked or kSecAttrAccessibleWhenUnlockedThisDeviceOnly for sensitive Keychain items. These attributes ensure data is only accessible when the device is unlocked by the user.',
-      cwe: 'CWE-312',
-      owasp: 'M2: Insecure Data Storage'
+      severity: 'MEDIUM',
+      confidence: 'HIGH',
+      description: `${attr} makes the Keychain item readable while the device is locked. Apple deprecated these attributes in iOS 12.`,
+      evidence,
+      location,
+      file,
+      line,
+      recommendation: 'Use kSecAttrAccessibleWhenUnlockedThisDeviceOnly (or AfterFirstUnlockThisDeviceOnly for background access) for sensitive Keychain items.',
+      cwe: 'CWE-312: Cleartext Storage of Sensitive Information',
+      owasp: 'M9: Insecure Data Storage',
+      masvs: MASVS_STORAGE
     });
-  }
-}
-
-function checkUnencryptedDatabases(allFilePaths: string[], findings: Finding[]): void {
-  const dbExtensions = ['.sqlite', '.sqlite3', '.db', '.realm'];
-  const unencryptedDbs: string[] = [];
+  };
 
   for (const filePath of allFilePaths) {
-    const ext = path.extname(filePath).toLowerCase();
-    if (dbExtensions.includes(ext)) {
-      const relPath = filePath.split(/[/\\]Payload[/\\]/)[1] || path.basename(filePath);
-      unencryptedDbs.push(relPath);
+    if (!/\.(swift|m|mm|h)$/i.test(filePath)) { continue; }
+    const content = readTextFile(filePath);
+    if (content === null) { continue; }
+    const rel = relativeTo(rootDir, filePath);
+    WEAK_KEYCHAIN.lastIndex = 0;
+    for (const m of content.matchAll(WEAK_KEYCHAIN)) {
+      const line = lineAt(content, m.index || 0);
+      push(m[1], `${rel}:${line}`, rel, line, lineText(content, line).slice(0, 200));
     }
   }
 
-  if (unencryptedDbs.length > 0) {
-    findings.push({
-      id: nextId(),
-      category: 'INSECURE_STORAGE',
-      title: 'Unencrypted Database File Found in Bundle',
-      severity: 'MEDIUM',
-      description: 'One or more database files were found directly in the application bundle. Bundled databases may contain sensitive data that is accessible without authentication if the device is compromised.',
-      evidence: unencryptedDbs.slice(0, 3).join(', ') + (unencryptedDbs.length > 3 ? ` (+${unencryptedDbs.length - 3} more)` : ''),
-      location: unencryptedDbs[0],
-      recommendation: 'If databases contain sensitive data, use SQLCipher for encryption. Do not ship pre-populated databases with user-specific sensitive content. Apply NSFileProtectionComplete to database files.',
-      cwe: 'CWE-312',
-      owasp: 'M2: Insecure Data Storage'
-    });
+  for (const bin of binarySources) {
+    const found = new Set<string>();
+    for (const s of bin.strings) {
+      WEAK_KEYCHAIN.lastIndex = 0;
+      for (const m of s.matchAll(WEAK_KEYCHAIN)) { found.add(m[1]); }
+    }
+    if (found.size > 0) {
+      push([...found].join(', '), bin.rel, bin.rel, undefined, `Symbols referenced: ${[...found].join(', ')}`);
+    }
   }
 }
 
-function checkSensitivePlists(allPlistPaths: string[], infoPlistPath: string | null, findings: Finding[]): void {
-  for (const plistPath of allPlistPaths) {
-    if (plistPath === infoPlistPath) { continue; }
-    if (path.basename(plistPath) === 'GoogleService-Info.plist') { continue; }
+function checkUnencryptedDatabases(allFilePaths: string[], rootDir: string, findings: Finding[]): void {
+  const dbExtensions = ['.sqlite', '.sqlite3', '.db', '.realm'];
+  for (const filePath of allFilePaths) {
+    if (!dbExtensions.includes(path.extname(filePath).toLowerCase())) { continue; }
+
+    // A readable SQLite header means the file is not encrypted (SQLCipher files look random).
+    let header = '';
     try {
-      const content = readPlistAsText(plistPath);
-      const plist = parseSimplePlist(content);
-      const sensitiveKeys = Object.keys(plist).filter(looksLikeSensitiveKey);
-      if (sensitiveKeys.length > 0) {
-        const relPath = plistPath.split(/[/\\]Payload[/\\]/)[1] || path.basename(plistPath);
-        findings.push({
-          id: nextId(),
-          category: 'INSECURE_STORAGE',
-          title: 'Sensitive Keys Found in Plist File',
-          severity: 'HIGH',
-          description: 'A property list file contains keys that suggest storage of sensitive information such as passwords, tokens, or credentials.',
-          evidence: `Keys: ${sensitiveKeys.slice(0, 4).join(', ')}`,
-          location: relPath,
-          recommendation: 'Do not store sensitive values in plist files. Plists are not encrypted and are readable by anyone with access to the device filesystem. Use the iOS Keychain instead.',
-          cwe: 'CWE-312',
-          owasp: 'M2: Insecure Data Storage'
-        });
-      }
-    } catch {}
-  }
-}
+      const fd = fs.openSync(filePath, 'r');
+      const buf = Buffer.alloc(16);
+      fs.readSync(fd, buf, 0, 16, 0);
+      fs.closeSync(fd);
+      header = buf.toString('latin1');
+    } catch {
+      continue;
+    }
+    const isPlainSqlite = header.startsWith('SQLite format 3');
+    const isRealm = filePath.toLowerCase().endsWith('.realm');
+    if (!isPlainSqlite && !isRealm) { continue; }
 
-function checkMissingDataProtection(infoPlistPath: string | null, findings: Finding[]): void {
-  if (!infoPlistPath) { return; }
-  const content = readPlistAsText(infoPlistPath);
-  if (!content.includes('NSFileProtection') && !content.includes('com.apple.developer.default-data-protection')) {
+    const rel = relativeTo(rootDir, filePath);
     findings.push({
-      id: nextId(),
+      id: 'IS-003',
+      ruleId: 'IS-003',
       category: 'INSECURE_STORAGE',
-      title: 'No Data Protection Entitlement Detected',
-      severity: 'LOW',
-      description: 'The application does not appear to declare NSFileProtection or the default-data-protection entitlement. Without explicit data protection, app files may not use the highest encryption class.',
-      evidence: 'No NSFileProtection or com.apple.developer.default-data-protection found in Info.plist',
-      location: 'Payload/*.app/Info.plist',
-      recommendation: 'Enable Data Protection by adding the com.apple.developer.default-data-protection entitlement set to NSFileProtectionComplete. Apply NSFileProtectionComplete attribute to sensitive files created at runtime.',
-      cwe: 'CWE-312',
-      owasp: 'M2: Insecure Data Storage'
+      title: 'Unencrypted Database File',
+      severity: 'MEDIUM',
+      confidence: isPlainSqlite ? 'CONFIRMED' : 'LOW',
+      description: isPlainSqlite
+        ? 'A database file with a plaintext SQLite header is shipped with the app. Its contents can be read by anyone who extracts the package.'
+        : 'A Realm database file is shipped with the app. Realm files are unencrypted unless an encryption key is configured.',
+      evidence: isPlainSqlite ? `${rel} (header: "SQLite format 3")` : rel,
+      location: rel,
+      file: rel,
+      recommendation: 'Do not ship databases containing sensitive data. Encrypt databases that hold user data (SQLCipher, Realm encryptionKey) and apply NSFileProtectionComplete.',
+      cwe: 'CWE-311: Missing Encryption of Sensitive Data',
+      owasp: 'M9: Insecure Data Storage',
+      masvs: MASVS_STORAGE
     });
   }
 }
 
-function checkBackupFlag(infoPlistPath: string | null, findings: Finding[]): void {
+function checkSensitivePlists(allPlistPaths: string[], infoPlistPath: string | null, rootDir: string, findings: Finding[]): void {
+  for (const plistPath of allPlistPaths) {
+    const base = path.basename(plistPath);
+    if (plistPath === infoPlistPath || base === 'Info.plist' || base === 'GoogleService-Info.plist') { continue; }
+    const plist = parseSimplePlist(readPlistAsText(plistPath));
+    // Keys that hold a non-empty value. Token values in bundled files are reported as hardcoded secrets.
+    const sensitiveKeys = Object.keys(plist).filter(k => {
+      const v = plist[k];
+      return classifyStorageKey(k) === 'sensitive' && typeof v === 'string' && v.length >= 4 && !isPlaceholder(v);
+    });
+    if (sensitiveKeys.length === 0) { continue; }
+
+    const rel = relativeTo(rootDir, plistPath);
+    findings.push({
+      id: 'IS-004',
+      ruleId: 'IS-004',
+      category: 'INSECURE_STORAGE',
+      title: 'Sensitive Values in Bundled Plist File',
+      severity: 'HIGH',
+      confidence: 'MEDIUM',
+      description: 'A property list shipped with the app contains keys that suggest passwords, secrets or other sensitive values. Plists are plaintext and readable from the app package.',
+      evidence: `Keys: ${sensitiveKeys.slice(0, 5).join(', ')}`,
+      location: rel,
+      file: rel,
+      recommendation: 'Do not ship secrets in plist files. Store runtime secrets in the Keychain and keep server-side secrets on the server.',
+      cwe: 'CWE-312: Cleartext Storage of Sensitive Information',
+      owasp: 'M9: Insecure Data Storage',
+      masvs: MASVS_STORAGE
+    });
+  }
+}
+
+function checkMissingDataProtection(entitlementsXml: string, findings: Finding[]): void {
+  // Only meaningful when entitlements were actually found (signed IPA or .entitlements file).
+  if (!entitlementsXml || entitlementsXml.includes('com.apple.developer.default-data-protection')) { return; }
+  findings.push({
+    id: 'IS-005',
+    ruleId: 'IS-005',
+    category: 'INSECURE_STORAGE',
+    title: 'Default Data Protection Class Not Raised',
+    severity: 'INFO',
+    confidence: 'HIGH',
+    description: 'The entitlements do not set com.apple.developer.default-data-protection, so app files use the system default class (NSFileProtectionCompleteUntilFirstUserAuthentication). This is not a vulnerability by itself.',
+    evidence: 'com.apple.developer.default-data-protection not present in entitlements',
+    location: 'Entitlements',
+    recommendation: 'If the app stores sensitive files, set the entitlement to NSFileProtectionComplete or apply that protection to the specific files.',
+    cwe: 'CWE-311: Missing Encryption of Sensitive Data',
+    owasp: 'M9: Insecure Data Storage',
+    masvs: MASVS_STORAGE
+  });
+}
+
+function checkFileSharing(infoPlistPath: string | null, rootDir: string, findings: Finding[]): void {
   if (!infoPlistPath) { return; }
   const content = readPlistAsText(infoPlistPath);
-  if (content.includes('NSApplicationQueriesSchemes') || true) {
-    // Check for UIFileSharingEnabled
-    if (/UIFileSharingEnabled\s*<\/key>\s*<true\s*\/>/.test(content)) {
+  if (!/UIFileSharingEnabled\s*<\/key>\s*<true\s*\/>/.test(content)) { return; }
+  const rel = relativeTo(rootDir, infoPlistPath);
+  findings.push({
+    id: 'IS-006',
+    ruleId: 'IS-006',
+    category: 'INSECURE_STORAGE',
+    title: 'File Sharing Enabled (UIFileSharingEnabled)',
+    severity: 'LOW',
+    confidence: 'CONFIRMED',
+    description: 'UIFileSharingEnabled exposes the app\'s Documents folder through Finder / iTunes file sharing. Anything stored there can be copied off the device.',
+    evidence: 'UIFileSharingEnabled: true',
+    location: rel,
+    file: rel,
+    recommendation: 'Disable file sharing unless it is a feature, and never keep sensitive data in Documents/.',
+    cwe: 'CWE-538: Insertion of Sensitive Information into Externally-Accessible File or Directory',
+    owasp: 'M9: Insecure Data Storage',
+    masvs: 'MASVS-STORAGE-2'
+  });
+}
+
+function checkAndroidBackup(allFilePaths: string[], rootDir: string, findings: Finding[]): void {
+  for (const filePath of allFilePaths) {
+    if (path.basename(filePath) !== 'AndroidManifest.xml') { continue; }
+    const content = readTextFile(filePath);
+    if (content === null) { continue; }
+    const m = /android:allowBackup\s*=\s*"true"/.exec(content);
+    if (!m) { continue; }
+    const rel = relativeTo(rootDir, filePath);
+    const line = lineAt(content, m.index);
+    findings.push({
+      id: 'IS-008',
+      ruleId: 'IS-008',
+      category: 'INSECURE_STORAGE',
+      title: 'App Data Backup Allowed (android:allowBackup)',
+      severity: 'LOW',
+      confidence: 'CONFIRMED',
+      description: 'android:allowBackup="true" lets the app\'s private files, databases and SharedPreferences be copied off the device through Android backup (adb backup on older versions, cloud and device-to-device transfer on newer ones).',
+      evidence: lineText(content, line).slice(0, 200),
+      location: `${rel}:${line}`,
+      file: rel,
+      line,
+      recommendation: 'Set android:allowBackup="false", or use android:dataExtractionRules / fullBackupContent to exclude files that hold tokens, credentials or personal data.',
+      cwe: 'CWE-530: Exposure of Backup File to an Unauthorized Control Sphere',
+      owasp: 'M9: Insecure Data Storage',
+      masvs: 'MASVS-STORAGE-2'
+    });
+  }
+}
+
+const NO_FILE_PROTECTION = /\.noFileProtection\b|FileProtectionType\.none\b|\bNSFileProtectionNone\b|\bNSDataWritingFileProtectionNone\b|\.completeFileProtectionNone\b/g;
+
+function checkNoFileProtection(allFilePaths: string[], rootDir: string, findings: Finding[]): void {
+  for (const filePath of allFilePaths) {
+    if (!/\.(swift|m|mm)$/i.test(filePath)) { continue; }
+    const content = readTextFile(filePath);
+    if (content === null) { continue; }
+    const rel = relativeTo(rootDir, filePath);
+    NO_FILE_PROTECTION.lastIndex = 0;
+    for (const m of content.matchAll(NO_FILE_PROTECTION)) {
+      const line = lineAt(content, m.index || 0);
+      const text = lineText(content, line);
+      // Only uses that set the protection count; comments and comparisons (isEqualToString:, ==) do not.
+      if (isInComment(content, m.index || 0) || /isEqual|[=!]=|\bcase\b|switch/.test(text)) { continue; }
       findings.push({
-        id: nextId(),
+        id: 'IS-009',
+        ruleId: 'IS-009',
         category: 'INSECURE_STORAGE',
-        title: 'iTunes File Sharing Enabled',
+        title: 'File Written Without Data Protection',
         severity: 'MEDIUM',
-        description: 'UIFileSharingEnabled is set to true, making the application\'s Documents folder accessible via iTunes and Finder file sharing. This can expose sensitive application data.',
-        evidence: 'UIFileSharingEnabled: true',
-        location: 'Payload/*.app/Info.plist',
-        recommendation: 'Disable UIFileSharingEnabled unless file sharing is a required feature. If needed, ensure no sensitive data is stored in the Documents directory.',
-        cwe: 'CWE-312',
-        owasp: 'M2: Insecure Data Storage'
+        confidence: isTestOrDocPath(rel) ? 'LOW' : 'HIGH',
+        description: `${m[0].replace(/^\./, '')} stores the file without iOS Data Protection encryption, so it stays readable even while the device is locked.`,
+        evidence: lineText(content, line).slice(0, 200),
+        location: `${rel}:${line}`,
+        file: rel,
+        line,
+        recommendation: 'Use .completeFileProtection (NSFileProtectionComplete) for files that contain sensitive data.',
+        cwe: 'CWE-311: Missing Encryption of Sensitive Data',
+        owasp: 'M9: Insecure Data Storage',
+        masvs: MASVS_STORAGE
+      });
+    }
+  }
+}
+
+const LOG_CALL = /(?<![\w.])(?:Log\.[dviwe]|System\.(?:out|err)\.print(?:ln)?|Timber\.[dviwe]|println|print|debugPrint|NSLog|console\.(?:log|debug|info|warn|error))\s*\(/g;
+const SENSITIVE_LOG_NAME = /token|password|passwd|pwd|secret|session|otp|pin\b|cvv|card_?number|creditcard/i;
+
+/** Keeps the code outside string literals plus the interpolations inside them ($x, ${x}, \(x)). */
+function loggedValues(args: string): string {
+  return args.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g,
+    s => (s.match(/\$\{[^}]*\}|\$\w+|\\\([^)]*\)/g) ?? []).join(' '));
+}
+
+function checkSensitiveLogging(allFilePaths: string[], rootDir: string, findings: Finding[]): void {
+  for (const filePath of allFilePaths) {
+    if (!SOURCE_CODE_EXTENSIONS.has(path.extname(filePath).toLowerCase())) { continue; }
+    const content = readTextFile(filePath);
+    if (content === null) { continue; }
+    const rel = relativeTo(rootDir, filePath);
+    LOG_CALL.lastIndex = 0;
+    for (const m of content.matchAll(LOG_CALL)) {
+      if (isInComment(content, m.index || 0)) { continue; }
+      const values = loggedValues(callArgs(content, (m.index || 0) + m[0].length - 1));
+      const name = values.match(SENSITIVE_LOG_NAME);
+      if (!name) { continue; }
+      const line = lineAt(content, m.index || 0);
+      findings.push({
+        id: 'IS-010',
+        ruleId: 'IS-010',
+        category: 'INSECURE_STORAGE',
+        title: 'Sensitive Value Written to Logs',
+        severity: 'MEDIUM',
+        confidence: isTestOrDocPath(rel) ? 'LOW' : 'MEDIUM',
+        description: `A value whose name contains "${name[0]}" is passed to ${m[0].replace(/\s*\($/, '')}(). Device logs can be read over USB (adb logcat, Xcode console), are collected by crash and analytics tools, and on old Android versions by other apps, so the value can leak.`,
+        evidence: lineText(content, line).slice(0, 200),
+        location: `${rel}:${line}`,
+        file: rel,
+        line,
+        recommendation: 'Never log tokens, passwords, OTPs, PINs or card data. Remove the call, log only a non-sensitive event ("login succeeded"), and strip debug logging from release builds (R8 -assumenosideeffects for android.util.Log, os_log with .private on iOS).',
+        cwe: 'CWE-532: Insertion of Sensitive Information into Log File',
+        owasp: 'M9: Insecure Data Storage',
+        masvs: 'MASVS-STORAGE-2'
       });
     }
   }

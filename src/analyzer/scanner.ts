@@ -1,5 +1,5 @@
 import * as path from 'path';
-import { extractIPA, extractStringsFromBinary, readAppMetadata, ExtractedIPA } from './ipaExtractor';
+import { loadTarget, extractStringsFromBinary, readAppMetadata, readAndroidMetadata, relativeTo, ExtractedIPA, DEFAULT_EXCLUDED_DIRS } from './ipaExtractor';
 import { parseMachoBinary } from './machoParser';
 import { checkBinaryProtections } from './checks/binaryAnalysis';
 import { checkInsecureApis } from './checks/insecureApis';
@@ -7,9 +7,12 @@ import { checkWeakCrypto } from './checks/weakCrypto';
 import { checkPermissionsAndPrivacy } from './checks/permissionsPrivacy';
 import { checkCodeAnalysis } from './checks/codeAnalysis';
 import { checkHardcodedSecrets } from './checks/hardcodedSecrets';
-import { checkInsecureStorage } from './checks/insecureStorage';
+import { checkInsecureStorage, findStorageWrites } from './checks/insecureStorage';
 import { checkApiSecurity } from './checks/apiSecurity';
-import { Report, Finding, computeRiskScore, buildSeveritySummary, buildCategorySummary } from './models';
+import { checkAuthSession } from './checks/authSession';
+import { checkAccessControl } from './checks/accessControl';
+import { checkWebView } from './checks/webView';
+import { Report, Finding, BinarySource, computeRiskScore, buildSeveritySummary, buildCategorySummary, isCoreFinding } from './models';
 
 export interface ScanProgress {
   stage: string;
@@ -19,130 +22,170 @@ export interface ScanProgress {
 export type ProgressCallback = (progress: ScanProgress) => void;
 
 export interface ScanOptions {
+  /**
+   * Release Mode: the build is treated as shippable. Development/staging endpoints are raised
+   * to Medium and an active debug entitlement (get-task-allow) is reported.
+   * Debug Mode: development endpoints are expected and reported as Info only.
+   */
   targetMode?: 'Release' | 'Debug';
+  /** Include the five supplementary categories that are outside the thesis scope (default true). */
+  includeSupplementary?: boolean;
+  /** Folder names skipped when scanning source projects. */
+  excludedDirs?: string[];
 }
 
+const EMPTY_MACHO = {
+  isMacho: false,
+  arch: 'Unknown',
+  isPie: false,
+  hasStackCanary: false,
+  hasArc: false,
+  isEncrypted: false,
+  cryptid: 0,
+  isStripped: false,
+  symbolCount: 0,
+  hasRestrictedSegment: false,
+  hasRpath: false,
+  rpaths: [],
+  loadedDylibs: []
+};
+
+/** Scans an .ipa, a source-code .zip or a source folder. */
 export async function scanIPA(
-  ipaPath: string,
+  inputPath: string,
   onProgress?: ProgressCallback,
   options?: ScanOptions
 ): Promise<Report> {
+  const targetMode = options?.targetMode ?? 'Release';
+  const includeSupplementary = options?.includeSupplementary ?? true;
   let extracted: ExtractedIPA | null = null;
 
   try {
-    onProgress?.({ stage: 'Extracting IPA archive...', percent: 10 });
-    extracted = await extractIPA(ipaPath);
+    onProgress?.({ stage: 'Extracting and indexing files...', percent: 10 });
+    extracted = await loadTarget(inputPath, options?.excludedDirs ?? DEFAULT_EXCLUDED_DIRS);
+    const root = extracted.rootDir;
 
-    onProgress?.({ stage: 'Reading manifest & privacy permissions...', percent: 20 });
-    const appMetadata = readAppMetadata(extracted.infoPlistPath, extracted.appDir);
-
-    onProgress?.({ stage: 'Parsing Mach-O binary & compiler flags...', percent: 30 });
-    let binaryStrings: string[] = [];
-    if (extracted.binaryPath) {
-      binaryStrings = extractStringsFromBinary(extracted.binaryPath);
+    onProgress?.({ stage: 'Reading application metadata & entitlements...', percent: 20 });
+    const inputName = path.basename(inputPath).replace(/\.(zip|apk)$/i, '');
+    const appMetadata = !extracted.infoPlistPath && extracted.androidManifestPath
+      ? readAndroidMetadata(extracted.androidManifestPath, inputName, extracted.kind === 'apk')
+      : readAppMetadata(extracted.infoPlistPath, extracted.appDir, extracted.entitlementsXml);
+    if (extracted.kind !== 'ipa' && extracted.kind !== 'apk' && appMetadata.appName === path.basename(extracted.appDir, '.app')) {
+      appMetadata.appName = inputName;
     }
-    const machoAnalysis = extracted.binaryPath
-      ? parseMachoBinary(extracted.binaryPath)
-      : {
-          isMacho: false,
-          arch: 'Unknown',
-          isPie: false,
-          hasStackCanary: false,
-          hasArc: false,
-          isEncrypted: false,
-          cryptid: 0,
-          isStripped: false,
-          symbolCount: 0,
-          hasRestrictedSegment: false,
-          hasRpath: false,
-          rpaths: [],
-          loadedDylibs: []
-        };
+
+    // Strings from compiled code: the iOS Mach-O binary, or DEX / resources.arsc / native libraries for APKs.
+    let binaryStrings: string[] = [];
+    const binarySources: BinarySource[] = [...extracted.binarySources];
+    const machoAnalysis = extracted.binaryPath ? parseMachoBinary(extracted.binaryPath) : EMPTY_MACHO;
+    if (extracted.binaryPath && !machoAnalysis.isEncrypted) {
+      onProgress?.({ stage: 'Parsing Mach-O binary...', percent: 30 });
+      binaryStrings = extractStringsFromBinary(extracted.binaryPath);
+      binarySources.unshift({ rel: `${relativeTo(root, extracted.binaryPath)} (binary strings)`, strings: binaryStrings });
+    }
+
+    const notes: string[] = [];
+    if (machoAnalysis.isEncrypted) {
+      notes.push('The app binary is FairPlay-encrypted (App Store download), so no strings could be read from it. Binary-based checks are incomplete; scan a build you compiled yourself instead.');
+    }
+    if (extracted.kind === 'ipa' || extracted.kind === 'apk') {
+      notes.push('Compiled apps contain no source code, so source-only checks (e.g. UserDefaults and SharedPreferences writes, disabled certificate validation) cannot run, and findings in compiled code point to a file rather than a line. Scan the source project for full coverage.');
+    }
 
     const allFindings: Finding[] = [];
 
-    // 1. Binary Analysis (Mach-O Protections: PIE, Stack Canary, ARC, DRM, Symbols)
-    onProgress?.({ stage: 'Auditing binary security (PIE, ARC, Stack Canary)...', percent: 40 });
-    const binaryFindings = checkBinaryProtections(machoAnalysis, extracted.binaryPath, options?.targetMode);
-    allFindings.push(...binaryFindings);
+    // Core modules (thesis scope). Secrets run first so that later modules can skip values it already reported.
+    onProgress?.({ stage: 'Hardcoded Secrets Detection...', percent: 45 });
+    allFindings.push(...checkHardcodedSecrets(extracted.allFilePaths, binarySources, root));
 
-    // 2. Insecure C/C++ APIs (strcpy, sprintf, system, etc.)
-    onProgress?.({ stage: 'Scanning for banned C APIs & memory safety...', percent: 50 });
-    const apiCFindings = checkInsecureApis(binaryStrings);
-    allFindings.push(...apiCFindings);
-
-    // 3. Weak Cryptography & PRNG (MD5, SHA1, DES, RC4, ECB, rand)
-    onProgress?.({ stage: 'Analyzing cryptography & random number generators...', percent: 60 });
-    const cryptoFindings = checkWeakCrypto(binaryStrings, extracted.allFilePaths);
-    allFindings.push(...cryptoFindings);
-
-    // 4. Permissions & Privacy (Info.plist, Background Modes, Schemes)
-    onProgress?.({ stage: 'Auditing privacy permissions & background execution...', percent: 70 });
-    const permFindings = checkPermissionsAndPrivacy(extracted.infoPlistPath);
-    allFindings.push(...permFindings);
-
-    // 5. Code & Framework Analysis (UIWebView, Pasteboard, Logging, Jailbreak detection)
-    onProgress?.({ stage: 'Auditing WebViews, Pasteboard & Code patterns...', percent: 75 });
-    const codeFindings = checkCodeAnalysis(extracted.allFilePaths, binaryStrings, options?.targetMode);
-    allFindings.push(...codeFindings);
-
-    // 6. Hardcoded Secrets
-    onProgress?.({ stage: 'Scanning for hardcoded secrets...', percent: 80 });
-    const secretFindings = checkHardcodedSecrets(extracted.allFilePaths, binaryStrings);
-    allFindings.push(...secretFindings);
-
-    // 7. Insecure Data Storage & Plists
-    onProgress?.({ stage: 'Checking insecure data storage & ATS...', percent: 85 });
-    const storageFindings = checkInsecureStorage(
+    onProgress?.({ stage: 'Insecure Data Storage Detection...', percent: 60 });
+    const storageWrites = findStorageWrites(extracted.allFilePaths, root);
+    allFindings.push(...checkInsecureStorage(
       extracted.infoPlistPath,
       extracted.allPlistPaths,
       extracted.allFilePaths,
-      extracted.appDir,
-      binaryStrings
-    );
-    allFindings.push(...storageFindings);
+      root,
+      binarySources,
+      extracted.entitlementsXml,
+      storageWrites
+    ));
 
-    // 8. API & Network Security
-    onProgress?.({ stage: 'Analyzing API & transport security...', percent: 90 });
-    const apiFindings = checkApiSecurity(
+    onProgress?.({ stage: 'API & Network Security Detection...', percent: 75 });
+    allFindings.push(...checkApiSecurity(
       extracted.infoPlistPath,
       extracted.allFilePaths,
-      binaryStrings
-    );
-    allFindings.push(...apiFindings);
+      binarySources,
+      root,
+      storageWrites,
+      targetMode
+    ));
 
-    // Build Mode Integrity Check
-    onProgress?.({ stage: 'Evaluating build mode integrity...', percent: 95 });
-    if (options?.targetMode === 'Release' && appMetadata.buildMode === 'Debug') {
+    onProgress?.({ stage: 'Authentication & Session Detection...', percent: 78 });
+    allFindings.push(...checkAuthSession(extracted.allFilePaths, root));
+
+    // Runs on APKs too: their binary manifest is decoded to a text AndroidManifest.xml.
+    onProgress?.({ stage: 'Access Control Detection...', percent: 80 });
+    allFindings.push(...checkAccessControl(extracted.allFilePaths, root));
+
+    onProgress?.({ stage: 'WebView Security Detection...', percent: 82 });
+    allFindings.push(...checkWebView(extracted.allFilePaths, root, targetMode));
+
+    if (includeSupplementary) {
+      onProgress?.({ stage: 'Supplementary checks (binary, crypto, privacy, code)...', percent: 85 });
+      if (extracted.binaryPath && extracted.kind === 'ipa') {
+        allFindings.push(...checkBinaryProtections(machoAnalysis, extracted.binaryPath, targetMode));
+        allFindings.push(...checkInsecureApis(binaryStrings));
+      }
+      // The supplementary checks were written for iOS (Mach-O symbols, Info.plist, UIKit APIs).
+      if (extracted.kind !== 'apk') {
+        allFindings.push(...checkWeakCrypto(binaryStrings, extracted.allFilePaths));
+        allFindings.push(...checkPermissionsAndPrivacy(extracted.infoPlistPath));
+        allFindings.push(...checkCodeAnalysis(extracted.allFilePaths, binaryStrings, targetMode));
+      }
+    }
+
+    // Core release check, independent of the supplementary toggle: a debug build must not ship.
+    if (targetMode === 'Release' && appMetadata.buildMode === 'Debug') {
+      const android = !extracted.infoPlistPath && !!extracted.androidManifestPath;
       allFindings.unshift({
-        id: 'SEC-MODE-001',
-        category: 'INSECURE_STORAGE',
-        title: 'Debug Entitlement (get-task-allow) Active in Release Scan',
-        severity: 'CRITICAL',
-        description: 'The IPA was targeted for Release evaluation, but has debug entitlements (get-task-allow: true) enabled. Debuggable applications allow attackers to attach lldb, hook functions via Cycript/Frida, and dump decrypted memory.',
-        evidence: `Audit Mode: Release | Detected Build Mode: Debug | get-task-allow: true`,
-        location: 'Payload/*.app/Info.plist & Entitlements',
-        recommendation: 'Build the iOS application with an App Store or Ad-Hoc Distribution provisioning profile with get-task-allow set to false and debugging symbols stripped.',
+        id: 'BIN-DBG',
+        category: 'BINARY_ANALYSIS',
+        title: android ? 'Debuggable Build (android:debuggable) in Release Scan' : 'Debug Entitlement (get-task-allow) Active in Release Scan',
+        severity: 'HIGH',
+        description: android
+          ? 'The app was scanned in Release Mode but the manifest sets android:debuggable="true", which lets a debugger attach and exposes app data through run-as. Debug builds should not be distributed.'
+          : 'The app was scanned in Release Mode but is signed with get-task-allow = true, which lets a debugger attach to the process. Development-signed builds should not be distributed.',
+        evidence: android ? 'Analysis Mode: Release | android:debuggable="true"' : 'Analysis Mode: Release | get-task-allow: true (code signature entitlements)',
+        location: android ? 'AndroidManifest.xml' : 'Entitlements (code signature)',
+        recommendation: android
+          ? 'Build with the release build type (debuggable false is the default) and remove android:debuggable from the manifest.'
+          : 'Distribute builds signed with an App Store or Ad Hoc distribution profile, which sets get-task-allow to false.',
         cwe: 'CWE-489: Active Debug Code',
-        owasp: 'M7: Client Code Quality'
+        owasp: 'M7: Insufficient Binary Protections'
       });
     }
 
-    const { score, level } = computeRiskScore(allFindings);
+    onProgress?.({ stage: 'Classifying and de-duplicating findings...', percent: 95 });
+    const findings = assignIds(dedupe(allFindings));
+    const { score, level } = computeRiskScore(findings);
 
     const report: Report = {
       appMetadata,
       analyzedAt: new Date().toISOString(),
-      ipaPath,
-      findings: allFindings,
+      ipaPath: inputPath,
+      inputKind: extracted.kind,
+      targetMode,
+      includeSupplementary,
+      sourceRoot: extracted.kind === 'source-folder' ? root : undefined,
+      notes,
+      findings,
       riskScore: score,
       riskLevel: level,
-      severitySummary: buildSeveritySummary(allFindings),
-      categorySummary: buildCategorySummary(allFindings)
+      severitySummary: buildSeveritySummary(findings),
+      categorySummary: buildCategorySummary(findings)
     };
 
     onProgress?.({ stage: 'Analysis complete.', percent: 100 });
-
     return report;
 
   } finally {
@@ -151,3 +194,32 @@ export async function scanIPA(
     }
   }
 }
+
+/**
+ * Each check belongs to exactly one module, but a single value can still match two rules,
+ * e.g. a key inside a URL query (API-002) that the secrets module already reported.
+ * The first report of a value in a file wins.
+ */
+function dedupe(findings: Finding[]): Finding[] {
+  const seen = new Set<string>();
+  return findings.filter(f => {
+    if (!f.fingerprint) { return true; }
+    const key = `${f.file ?? f.location}:${f.fingerprint}`;
+    if (seen.has(key)) { return false; }
+    seen.add(key);
+    return true;
+  });
+}
+
+/** Rule IDs are stable across scans; repeated hits get a suffix (HS-005, HS-005.2, ...). */
+function assignIds(findings: Finding[]): Finding[] {
+  const counts = new Map<string, number>();
+  return findings.map(f => {
+    const ruleId = f.ruleId ?? f.id;
+    const n = (counts.get(ruleId) ?? 0) + 1;
+    counts.set(ruleId, n);
+    return { ...f, ruleId, id: n === 1 ? ruleId : `${ruleId}.${n}` };
+  });
+}
+
+export { isCoreFinding };

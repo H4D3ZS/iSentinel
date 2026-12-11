@@ -1,7 +1,7 @@
 {
   "name": "isentinel",
   "displayName": "iSentinel",
-  "description": "Security analysis extension for detecting vulnerabilities in iOS IPA files",
+  "description": "iSentinel: a gamified educational platform with automated vulnerability detection and remediation feedback for secure mobile application development. Scans Android and iOS apps and source projects across five topics: authentication and session security, network communication, sensitive data exposure, access control and WebView security.",
   "version": "1.0.0",
   "publisher": "isentinel-research",
   "engines": {
@@ -11,18 +11,19 @@
     "Other"
   ],
   "keywords": [
+    "Android",
     "iOS",
     "security",
-    "IPA",
+    "SAST",
     "mobile",
-    "vulnerability"
+    "secure coding",
+    "education",
+    "gamification",
+    "OWASP MASVS",
+    "remediation"
   ],
   "activationEvents": [
-    "onStartupFinished",
-    "onCommand:isentinel.openDashboard",
-    "onCommand:isentinel.analyze",
-    "onCommand:isentinel.analyzeWorkspace",
-    "onCommand:isentinel.scanSample"
+    "onStartupFinished"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -35,13 +36,19 @@
       },
       {
         "command": "isentinel.analyze",
-        "title": "Analyze iOS IPA File",
+        "title": "Analyze .apk, .ipa or Source .zip",
         "category": "iSentinel",
         "icon": "$(shield)"
       },
       {
+        "command": "isentinel.analyzeFolder",
+        "title": "Analyze Source Folder",
+        "category": "iSentinel",
+        "icon": "$(folder)"
+      },
+      {
         "command": "isentinel.analyzeWorkspace",
-        "title": "Analyze IPA in Workspace",
+        "title": "Analyze App Package in Workspace",
         "category": "iSentinel",
         "icon": "$(search)"
       },
@@ -50,6 +57,38 @@
         "title": "Scan Sample Vulnerable IPA (VulnApp.ipa)",
         "category": "iSentinel",
         "icon": "$(beaker)"
+      },
+      {
+        "command": "isentinel.scanSampleApk",
+        "title": "Scan Sample Vulnerable APK (VulnApp.apk)",
+        "category": "iSentinel",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "isentinel.clearDiagnostics",
+        "title": "Clear Findings from Problems Panel",
+        "category": "iSentinel"
+      },
+      {
+        "command": "isentinel.openLearningHub",
+        "title": "Open Learning Hub (3D)",
+        "category": "iSentinel",
+        "icon": "$(mortar-board)"
+      },
+      {
+        "command": "isentinel.setAiApiKey",
+        "title": "Set AI API Key",
+        "category": "iSentinel"
+      },
+      {
+        "command": "isentinel.exportLearningReport",
+        "title": "Export Learning Report",
+        "category": "iSentinel"
+      },
+      {
+        "command": "isentinel.logout",
+        "title": "Log Out of Learning Hub",
+        "category": "iSentinel"
       }
     ],
     "menus": {
@@ -61,8 +100,13 @@
       ],
       "explorer/context": [
         {
-          "when": "resourceExtname == .ipa",
+          "when": "resourceExtname == .apk || resourceExtname == .ipa || resourceExtname == .zip",
           "command": "isentinel.analyze",
+          "group": "navigation"
+        },
+        {
+          "when": "explorerResourceIsFolder",
+          "command": "isentinel.analyzeFolder",
           "group": "navigation"
         }
       ]
@@ -70,35 +114,95 @@
     "keybindings": [
       {
         "command": "isentinel.openDashboard",
-        "key": "alt+s",
-        "mac": "alt+s"
-      },
-      {
-        "command": "isentinel.openDashboard",
-        "key": "ctrl+alt+s",
-        "mac": "cmd+alt+s"
-      },
-      {
-        "command": "isentinel.openDashboard",
-        "key": "alt+i",
-        "mac": "alt+i"
+        "key": "ctrl+alt+shift+s",
+        "mac": "cmd+ctrl+shift+s"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "iSentinel",
+      "properties": {
+        "isentinel.defaultMode": {
+          "type": "string",
+          "enum": [
+            "Release",
+            "Debug"
+          ],
+          "default": "Release",
+          "description": "Analysis mode for scans started from commands. Release: development/staging endpoints are Medium and an active debug entitlement is reported. Debug: development endpoints are Info."
+        },
+        "isentinel.includeSupplementaryChecks": {
+          "type": "boolean",
+          "default": true,
+          "description": "Also run the supplementary checks outside the thesis scope (binary protections, C APIs, weak crypto, privacy permissions, code analysis)."
+        },
+        "isentinel.excludedFolders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra folder names to skip in source scans (dependency and build folders such as node_modules, Pods and build are always skipped)."
+        },
+        "isentinel.scanOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Re-scan the last scanned source folder when a file in it is saved, and refresh the Problems panel."
+        },
+        "isentinel.ai.provider": {
+          "type": "string",
+          "enum": [
+            "none",
+            "anthropic",
+            "openai-compatible"
+          ],
+          "default": "none",
+          "enumDescriptions": [
+            "AI fixes are off.",
+            "Anthropic API (hosted).",
+            "Any OpenAI-compatible endpoint, for example a local Ollama server."
+          ],
+          "markdownDescription": "AI remediation proposals for findings (off by default). With a hosted provider, the code region around a finding is sent to that provider. Detected secrets are replaced with placeholders before sending, and you approve every change as a diff before it is written. Set the key with **iSentinel: Set AI API Key**; it is kept in the VS Code secret store."
+        },
+        "isentinel.ai.endpoint": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Base URL of the AI provider. Empty uses the provider default (`https://api.anthropic.com` or `http://localhost:11434/v1`). A local endpoint keeps source code on your machine."
+        },
+        "isentinel.ai.model": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Model name for AI remediation. Empty uses the provider default."
+        }
+      }
+    }
   },
   "scripts": {
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "pretest": "npm run compile",
-    "lint": "eslint src --ext ts",
-    "package": "npx vsce package"
+    "fixtures": "npm run compile && node out/test/createFixtures.js",
+    "pretest": "npm run fixtures",
+    "test": "node scripts/run-tests.js",
+    "evaluate": "npm run fixtures && node scripts/run_thesis_evaluation.js",
+    "vscode:prepublish": "npm run fixtures",
+    "package": "npx @vscode/vsce package",
+    "test:integration": "npm run fixtures && node out/test/integration/runTest.js",
+    "build:web": "npm run fixtures && node scripts/build-web.js"
   },
   "devDependencies": {
     "@types/adm-zip": "^0.5.5",
     "@types/node": "18.x",
     "@types/vscode": "^1.85.0",
+    "@vscode/test-electron": "^3.1.0",
+    "esbuild": "^0.25.12",
+    "postgres": "^3.4.7",
     "typescript": "^5.3.3"
   },
   "dependencies": {
-    "adm-zip": "^0.5.10"
+    "adm-zip": "^0.5.10",
+    "three": "0.180.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/H4D3ZS/isentinel.git"
   }
 }

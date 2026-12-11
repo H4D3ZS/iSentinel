@@ -72,7 +72,7 @@ function checkCodeAnalysis(allFilePaths, binaryStrings, targetMode) {
             location: 'Application Binary / Frameworks',
             recommendation: 'Migrate immediately to modern WKWebView (WebKit framework), which executes web content in a separate, isolated sandboxed process.',
             cwe: 'CWE-79: Improper Neutralization of Input During Web Page Generation',
-            owasp: 'M7: Client Code Quality'
+            owasp: 'M8: Security Misconfiguration'
         });
     }
     // 2. Insecure WKWebView Local File Access
@@ -100,7 +100,7 @@ function checkCodeAnalysis(allFilePaths, binaryStrings, targetMode) {
             location: 'Source files / WebKit Configuration',
             recommendation: 'Ensure allowFileAccessFromFileURLs and allowUniversalAccessFromFileURLs are set to false (the secure default) in WKPreferences.',
             cwe: 'CWE-200: Exposure of Sensitive Information to an Unauthorized Actor',
-            owasp: 'M1: Improper Platform Usage'
+            owasp: 'M8: Security Misconfiguration'
         });
     }
     // 3. Pasteboard Leakage (UIPasteboard)
@@ -119,7 +119,7 @@ function checkCodeAnalysis(allFilePaths, binaryStrings, targetMode) {
             location: 'Application Mach-O Binary Symbols',
             recommendation: 'When copying sensitive data (tokens, passwords, PII), set an expiration date via UIPasteboardOptionExpirationDate, or configure UIPasteboardOptionLocalOnly to prevent cross-device Universal Clipboard syncing.',
             cwe: 'CWE-200: Exposure of Sensitive Information to an Unauthorized Actor',
-            owasp: 'M2: Insecure Data Storage'
+            owasp: 'M9: Insecure Data Storage'
         });
     }
     // 4. Sensitive Diagnostic Logging in Release Mode
@@ -154,7 +154,7 @@ function checkCodeAnalysis(allFilePaths, binaryStrings, targetMode) {
             location: 'Application Source Files',
             recommendation: 'Strip or disable all diagnostic logging statements in Release configurations using #if DEBUG preprocessor directives.',
             cwe: 'CWE-532: Insertion of Sensitive Information into Log File',
-            owasp: 'M7: Client Code Quality'
+            owasp: 'M8: Security Misconfiguration'
         });
     }
     // 5. Jailbreak & Anti-Tampering Detection Heuristics
@@ -180,7 +180,7 @@ function checkCodeAnalysis(allFilePaths, binaryStrings, targetMode) {
             location: 'Application Mach-O Binary Strings',
             recommendation: 'Implement defense-in-depth jailbreak and integrity checks (file existence, sandbox integrity, ptrace/sysctl debugging checks) for high-security applications.',
             cwe: 'CWE-693: Protection Mechanism Failure',
-            owasp: 'M8: Code Tampering'
+            owasp: 'M7: Insufficient Binary Protections'
         });
     }
     return findings;

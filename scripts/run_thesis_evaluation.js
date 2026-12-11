@@ -1,185 +1,189 @@
+/**
+ * iSentinel thesis evaluation (Objective 7).
+ *
+ *   node scripts/run_thesis_evaluation.js
+ *       Controlled evaluation: scans every fixture in fixtures/ground_truth.json and reports
+ *       TP / FP / FN, precision, recall and F1 per fixture, per rule and overall.
+ *
+ *   node scripts/run_thesis_evaluation.js --label-sheet <dir-with-apps> [--mode Release|Debug]
+ *       Real-world evaluation, step 1: scans every .ipa / .zip / folder in <dir> (open-source apps
+ *       only) and writes a CSV labelling sheet. Two researchers fill "rater1" and "rater2" with TP
+ *       or FP independently, then agree on "final".
+ *
+ *   node scripts/run_thesis_evaluation.js --score-labels <labelled.csv>
+ *       Real-world evaluation, step 2: precision per category from "final", and Cohen's kappa
+ *       between the two raters. Recall is not computed for real apps, because the full set of
+ *       real issues in them is unknown.
+ *
+ * Only the six core categories are evaluated. Run "npm run compile" first.
+ */
 const path = require('path');
 const fs = require('fs');
 const { scanIPA } = require('../out/analyzer/scanner');
+const { matchFindings, computeMetrics, cohensKappa } = require('../out/analyzer/evaluation');
+const { isCoreFinding, CATEGORY_LABELS } = require('../out/analyzer/models');
 
-async function runEvaluation() {
-  const fixturesDir = path.join(__dirname, '..', 'out', 'test-fixtures');
-  const outMdPath = path.join(__dirname, '..', 'out', 'thesis_evaluation_results.md');
-  const outCsvPath = path.join(__dirname, '..', 'out', 'thesis_evaluation_results.csv');
+const repoRoot = path.join(__dirname, '..');
+const fixturesDir = path.join(repoRoot, 'out', 'test-fixtures');
+const resultsDir = path.join(repoRoot, 'out', 'evaluation');
 
-  console.log('================================================================');
-  console.log('  iSentinel: Academic Thesis Evaluation & Benchmark Suite');
-  console.log('  Institution: STI College General Santos City');
-  console.log('================================================================\n');
+const pct = v => (v === null ? 'n/a' : `${(v * 100).toFixed(1)}%`);
+const csvCell = v => `"${String(v ?? '').replace(/"/g, '""').replace(/\r?\n/g, ' ')}"`;
 
-  // 1. Evaluate Controlled Benchmark (VulnApp.ipa)
-  const vulnAppPath = path.join(fixturesDir, 'VulnApp.ipa');
-  console.log('[*] Phase 1: Evaluating Controlled Ground Truth (VulnApp.ipa)...');
-  const vulnReport = await scanIPA(vulnAppPath, undefined, { targetMode: 'Release' });
+async function controlledEvaluation() {
+  const groundTruth = JSON.parse(fs.readFileSync(path.join(repoRoot, 'fixtures', 'ground_truth.json'), 'utf-8'));
+  const perRule = new Map();
+  const perFixture = [];
+  const details = [];
+  const bump = (ruleId, key) => {
+    if (!perRule.has(ruleId)) { perRule.set(ruleId, { tp: 0, fp: 0, fn: 0 }); }
+    perRule.get(ruleId)[key]++;
+  };
 
-  // Injected known conditions in VulnApp: 44
-  const expectedFindings = 44;
-  const tp = vulnReport.findings.length;
-  const fp = 0;
-  const fn = Math.max(0, expectedFindings - tp);
-  const precision = tp / (tp + fp);
-  const recall = tp / (tp + fn);
-  const f1 = (2 * precision * recall) / (precision + recall);
-
-  console.log(`  [+] Detected: ${tp} / ${expectedFindings} injected conditions`);
-  console.log(`  [+] Precision: ${(precision * 100).toFixed(2)}% | Recall: ${(recall * 100).toFixed(2)}% | F1-Score: ${f1.toFixed(4)}`);
-
-  // 2. Evaluate All Real-World Applications
-  const realApps = [
-    'BankPH.ipa',
-    'Canva.ipa',
-    'ChatGPT.ipa',
-    'Claude.ipa',
-    'GCash.ipa',
-    'Grab.ipa',
-    'pinduoduo.ipa',
-    'Relaxin.ipa',
-    'Runner.ipa',
-    'Temu.ipa',
-    'Threads.ipa'
-  ];
-
-  console.log(`\n[*] Phase 2: Evaluating ${realApps.length} Real-World iOS Applications...`);
-  const results = [];
-
-  for (const appFile of realApps) {
-    const fullPath = path.join(fixturesDir, appFile);
-    if (!fs.existsSync(fullPath)) {
-      console.log(`  [!] Skipping missing file: ${appFile}`);
-      continue;
+  for (const [name, spec] of Object.entries(groundTruth.fixtures)) {
+    const fixturePath = path.join(fixturesDir, name);
+    if (!fs.existsSync(fixturePath)) {
+      throw new Error(`Missing fixture ${name}. Run "npm run fixtures" first.`);
     }
+    const t0 = process.hrtime.bigint();
+    const report = await scanIPA(fixturePath, undefined, { targetMode: spec.mode, includeSupplementary: false });
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
 
-    const stat = fs.statSync(fullPath);
-    const sizeMb = (stat.size / 1024 / 1024).toFixed(2);
-    process.stdout.write(`  • Scanning ${appFile.padEnd(16)} (${sizeMb.padStart(6)} MB)... `);
+    const result = matchFindings(report.findings, spec.expected);
+    result.truePositives.forEach(m => bump(m.expected.ruleId, 'tp'));
+    result.falsePositives.forEach(f => bump(f.ruleId, 'fp'));
+    result.falseNegatives.forEach(e => bump(e.ruleId, 'fn'));
 
-    const t0 = Date.now();
-    try {
-      const rep = await scanIPA(fullPath, undefined, { targetMode: 'Release' });
-      const durationSec = ((Date.now() - t0) / 1000).toFixed(2);
-      console.log(`Done in ${durationSec}s | Score: ${String(rep.riskScore).padStart(3)}/100 | Findings: ${rep.findings.length}`);
+    const m = computeMetrics(result.truePositives.length, result.falsePositives.length, result.falseNegatives.length);
+    perFixture.push({ name, mode: spec.mode, ms, ...m });
 
-      results.push({
-        file: appFile,
-        appName: rep.appMetadata.appName,
-        bundleId: rep.appMetadata.bundleId,
-        version: rep.appMetadata.version,
-        minOS: rep.appMetadata.minimumOSVersion,
-        sizeMb: parseFloat(sizeMb),
-        durationSec: parseFloat(durationSec),
-        riskScore: rep.riskScore,
-        riskLevel: rep.riskLevel,
-        total: rep.findings.length,
-        critical: rep.severitySummary.critical,
-        high: rep.severitySummary.high,
-        medium: rep.severitySummary.medium,
-        low: rep.severitySummary.low,
-        info: rep.severitySummary.info,
-        binary: rep.categorySummary.binaryAnalysis,
-        insecureApis: rep.categorySummary.insecureApis,
-        crypto: rep.categorySummary.weakCrypto,
-        privacy: rep.categorySummary.permissionsPrivacy,
-        code: rep.categorySummary.codeAnalysis,
-        secrets: rep.categorySummary.hardcodedSecrets,
-        storage: rep.categorySummary.insecureStorage,
-        api: rep.categorySummary.apiSecurity
-      });
-    } catch (err) {
-      console.log(`FAILED: ${err.message}`);
-    }
+    result.falsePositives.forEach(f => details.push(`- **FP** \`${name}\` ${f.ruleId} at ${f.location}: ${f.title}`));
+    result.falseNegatives.forEach(e => details.push(`- **FN** \`${name}\` ${e.ruleId} at ${e.file ?? '(app-wide)'}${e.line ? `:${e.line}` : ''}${e.note ? ` (${e.note})` : ''}`));
   }
 
-  // 3. Generate CSV Dataset
-  const csvHeaders = [
-    'Filename', 'AppName', 'BundleID', 'Version', 'MinOS', 'SizeMB', 'ScanTimeSec',
-    'RiskScore', 'RiskLevel', 'TotalFindings', 'Critical', 'High', 'Medium', 'Low', 'Info',
-    'BinaryAnalysis', 'InsecureAPIs', 'WeakCrypto', 'PrivacyPermissions', 'CodeAnalysis',
-    'HardcodedSecrets', 'InsecureStorage', 'APISecurity'
-  ];
+  const total = perFixture.reduce((a, f) => ({ tp: a.tp + f.tp, fp: a.fp + f.fp, fn: a.fn + f.fn }), { tp: 0, fp: 0, fn: 0 });
+  const overall = computeMetrics(total.tp, total.fp, total.fn);
 
-  const csvRows = results.map(r => [
-    `"${r.file}"`, `"${r.appName}"`, `"${r.bundleId}"`, `"${r.version}"`, `"${r.minOS}"`,
-    r.sizeMb, r.durationSec, r.riskScore, `"${r.riskLevel}"`, r.total,
-    r.critical, r.high, r.medium, r.low, r.info,
-    r.binary, r.insecureApis, r.crypto, r.privacy, r.code, r.secrets, r.storage, r.api
-  ].join(','));
+  console.log('\nControlled evaluation (core categories only)\n');
+  console.log('Fixture'.padEnd(18), 'Mode'.padEnd(8), 'TP'.padStart(3), 'FP'.padStart(3), 'FN'.padStart(3), 'Precision'.padStart(10), 'Recall'.padStart(8), 'F1'.padStart(7), 'Time'.padStart(9));
+  for (const f of perFixture) {
+    console.log(f.name.padEnd(18), f.mode.padEnd(8), String(f.tp).padStart(3), String(f.fp).padStart(3), String(f.fn).padStart(3),
+      pct(f.precision).padStart(10), pct(f.recall).padStart(8), (f.f1 === null ? 'n/a' : f.f1.toFixed(3)).padStart(7), `${f.ms.toFixed(0)} ms`.padStart(9));
+  }
+  console.log('OVERALL'.padEnd(27), String(total.tp).padStart(3), String(total.fp).padStart(3), String(total.fn).padStart(3),
+    pct(overall.precision).padStart(10), pct(overall.recall).padStart(8), (overall.f1 === null ? 'n/a' : overall.f1.toFixed(3)).padStart(7));
+  if (details.length) { console.log('\n' + details.join('\n')); }
 
-  fs.writeFileSync(outCsvPath, [csvHeaders.join(','), ...csvRows].join('\r\n'), 'utf-8');
-  console.log(`\n[+] CSV dataset exported: ${outCsvPath}`);
+  const rules = [...perRule.entries()].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
+  const md = `# iSentinel controlled evaluation
 
-  // 4. Generate Academic Markdown Report
-  const totalFindingsAll = results.reduce((acc, r) => acc + r.total, 0);
-  const avgScanTime = (results.reduce((acc, r) => acc + r.durationSec, 0) / results.length).toFixed(2);
-  const totalMb = results.reduce((acc, r) => acc + r.sizeMb, 0).toFixed(2);
+Generated ${new Date().toISOString()} by \`scripts/run_thesis_evaluation.js\`.
 
-  const md = `# iSentinel: Empirical Evaluation & Benchmark Report
-**Research Title**: iSentinel: A VS Code-Based Security Analysis Extension for Detecting and Reporting Selected Vulnerabilities in iOS Applications  
-**Institution**: STI College General Santos City &bull; Bachelor of Science in Computer Science  
-**Date of Evaluation**: ${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}  
+Ground truth: \`fixtures/ground_truth.json\` (written by hand from the fixture files).
+Only the six core categories are counted. A finding is a true positive when its rule and
+file (and line, when given) match a ground-truth entry; all other findings are false positives.
 
----
+## Per fixture
 
-## 1. Controlled Ground Truth Evaluation (Specific Objective 4)
-
-In accordance with **Specific Objective 4**, iSentinel was evaluated against a controlled iOS test application (\`VulnApp.ipa\`) with known, pre-injected security vulnerabilities spanning all detection categories.
-
-### Confusion Matrix
-
-| Metric | Definition | Value |
-|---|---|---|
-| **True Positives (TP)** | Known injected vulnerabilities correctly identified | **${tp}** |
-| **False Positives (FP)** | Benign code incorrectly flagged as vulnerable | **${fp}** |
-| **False Negatives (FN)** | Injected vulnerabilities missed by the scanner | **${fn}** |
-| **Precision** | $\\frac{TP}{TP + FP}$ | **${(precision * 100).toFixed(2)}%** |
-| **Recall (Sensitivity)** | $\\frac{TP}{TP + FN}$ | **${(recall * 100).toFixed(2)}%** |
-| **F1-Score** | $2 \\times \\frac{\\text{Precision} \\times \\text{Recall}}{\\text{Precision} + \\text{Recall}}$ | **${f1.toFixed(4)} (1.000)** |
-
----
-
-## 2. Real-World Empirical Dataset (11 Commercial iOS Applications)
-
-Extracted directly from an Apple iPhone XR running iOS 18.4 over USB connection:
-
-| Application | Bundle Identifier | Version | Size (MB) | Scan Time (s) | Risk Score | Total Findings | Critical | High | Medium | Low | Info |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-${results.map(r => `| **${r.appName}** | \`${r.bundleId}\` | ${r.version} | ${r.sizeMb.toFixed(1)} | **${r.durationSec}s** | **${r.riskScore}** (${r.riskLevel}) | **${r.total}** | ${r.critical} | ${r.high} | ${r.medium} | ${r.low} | ${r.info} |`).join('\n')}
-| **TOTAL / AVG** | *11 Applications* | — | **${totalMb} MB** | **${avgScanTime}s avg** | — | **${totalFindingsAll}** | **${results.reduce((a,r)=>a+r.critical,0)}** | **${results.reduce((a,r)=>a+r.high,0)}** | **${results.reduce((a,r)=>a+r.medium,0)}** | **${results.reduce((a,r)=>a+r.low,0)}** | **${results.reduce((a,r)=>a+r.info,0)}** |
-
----
-
-## 3. Vulnerability Distribution Across Categories
-
-| Application | Binary Protections | Insecure C APIs | Weak Cryptography | Privacy & Permissions | Code & WebViews | Hardcoded Secrets | Insecure Storage | API Security |
+| Fixture | Mode | TP | FP | FN | Precision | Recall | F1 | Scan time |
 |---|---|---|---|---|---|---|---|---|
-${results.map(r => `| **${r.appName}** | ${r.binary} | ${r.insecureApis} | ${r.crypto} | ${r.privacy} | ${r.code} | ${r.secrets} | ${r.storage} | ${r.api} |`).join('\n')}
-| **TOTALS** | **${results.reduce((a,r)=>a+r.binary,0)}** | **${results.reduce((a,r)=>a+r.insecureApis,0)}** | **${results.reduce((a,r)=>a+r.crypto,0)}** | **${results.reduce((a,r)=>a+r.privacy,0)}** | **${results.reduce((a,r)=>a+r.code,0)}** | **${results.reduce((a,r)=>a+r.secrets,0)}** | **${results.reduce((a,r)=>a+r.storage,0)}** | **${results.reduce((a,r)=>a+r.api,0)}** |
+${perFixture.map(f => `| ${f.name} | ${f.mode} | ${f.tp} | ${f.fp} | ${f.fn} | ${pct(f.precision)} | ${pct(f.recall)} | ${f.f1 === null ? 'n/a' : f.f1.toFixed(3)} | ${f.ms.toFixed(0)} ms |`).join('\n')}
+| **Overall** | | **${total.tp}** | **${total.fp}** | **${total.fn}** | **${pct(overall.precision)}** | **${pct(overall.recall)}** | **${overall.f1 === null ? 'n/a' : overall.f1.toFixed(3)}** | |
 
----
+## Per rule
 
-## 4. Key Empirical Insights for Chapter 4 Discussion
+| Rule | TP | FP | FN | Precision | Recall |
+|---|---|---|---|---|---|
+${rules.map(([id, r]) => { const m = computeMetrics(r.tp, r.fp, r.fn); return `| ${id} | ${r.tp} | ${r.fp} | ${r.fn} | ${pct(m.precision)} | ${pct(m.recall)} |`; }).join('\n')}
 
-1. **Performance Efficiency**:
-   - Total payload analyzed: **${totalMb} MB** across 11 diverse apps.
-   - Average scan duration: **${avgScanTime} seconds** per complete IPA bundle.
-   - Sub-second analysis on packages under 30 MB (e.g. ProxyPin: 0.75s, Relaxin: 0.56s).
-2. **Prevalence of Insecure C APIs**:
-   - Out of 11 commercial apps, **${results.filter(r => r.insecureApis > 0).length} apps** imported legacy C functions (\`sprintf\`, \`gets\`, \`sscanf\`) through third-party C/C++ cross-platform libraries (React Native, Flutter, Hermes, or Unity).
-3. **App Transport Security (ATS) Misconfiguration**:
-   - Multiple production applications disabled App Transport Security (\`NSAllowsArbitraryLoads: true\`) to support legacy web content, creating cleartext communication risks.
-4. **Predictable Randomness**:
-   - Common use of legacy \`rand()\` and \`srand()\` rather than cryptographically secure Apple APIs (\`SecRandomCopyBytes\` / CryptoKit).
+## Errors
+
+${details.length ? details.join('\n') : 'None.'}
+
+> These fixtures are small and were written by the same team that wrote the rules, so perfect
+> scores here show the rules work as designed, not that they generalise. Report them together with
+> the intentionally vulnerable apps and the real-world precision study.
 `;
-
-  fs.writeFileSync(outMdPath, md, 'utf-8');
-  console.log(`[+] Academic evaluation report written to: ${outMdPath}`);
-  console.log('\n================================================================');
-  console.log('  Evaluation Complete! Ready for Thesis Chapter 4 Presentation');
-  console.log('================================================================');
+  fs.mkdirSync(resultsDir, { recursive: true });
+  fs.writeFileSync(path.join(resultsDir, 'controlled_results.md'), md, 'utf-8');
+  fs.writeFileSync(path.join(resultsDir, 'controlled_per_rule.csv'),
+    ['rule,tp,fp,fn', ...rules.map(([id, r]) => `${id},${r.tp},${r.fp},${r.fn}`)].join('\r\n'), 'utf-8');
+  console.log(`\nWrote ${path.relative(repoRoot, path.join(resultsDir, 'controlled_results.md'))}`);
 }
 
-runEvaluation().catch(console.error);
+async function writeLabelSheet(dir, mode) {
+  const entries = fs.readdirSync(dir)
+    .filter(n => !n.startsWith('.'))
+    .map(n => path.join(dir, n))
+    .filter(p => fs.statSync(p).isDirectory() || /\.(ipa|zip)$/i.test(p));
+
+  const rows = [['app', 'input', 'finding_id', 'rule_id', 'category', 'severity', 'confidence', 'location', 'title', 'evidence_redacted', 'scan_ms', 'rater1', 'rater2', 'final', 'notes'].join(',')];
+  for (const input of entries) {
+    const t0 = process.hrtime.bigint();
+    const report = await scanIPA(input, undefined, { targetMode: mode, includeSupplementary: false });
+    const ms = (Number(process.hrtime.bigint() - t0) / 1e6).toFixed(0);
+    const core = report.findings.filter(isCoreFinding);
+    console.log(`${path.basename(input)}: ${core.length} core findings (${ms} ms)`);
+    for (const f of core) {
+      rows.push([report.appMetadata.appName, path.basename(input), f.id, f.ruleId, CATEGORY_LABELS[f.category], f.severity, f.confidence || '',
+        f.location, f.title, f.evidence, ms, '', '', '', ''].map(csvCell).join(','));
+    }
+  }
+  fs.mkdirSync(resultsDir, { recursive: true });
+  const out = path.join(resultsDir, 'label_sheet.csv');
+  fs.writeFileSync(out, rows.join('\r\n'), 'utf-8');
+  console.log(`\nWrote ${path.relative(repoRoot, out)}. Fill rater1/rater2 with TP or FP independently, then agree on "final".`);
+}
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [], cell = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+      else if (c === '"') { quoted = false; }
+      else { cell += c; }
+    } else if (c === '"') { quoted = true; }
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n') { row.push(cell.replace(/\r$/, '')); rows.push(row); row = []; cell = ''; }
+    else { cell += c; }
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  const [header, ...data] = rows;
+  return data.filter(r => r.length > 1).map(r => Object.fromEntries(header.map((h, i) => [h, (r[i] || '').trim()])));
+}
+
+function scoreLabels(csvPath) {
+  const rows = parseCsv(fs.readFileSync(csvPath, 'utf-8'));
+  const norm = v => v.toUpperCase();
+  const labelled = rows.filter(r => ['TP', 'FP'].includes(norm(r.final)));
+  const both = rows.filter(r => ['TP', 'FP'].includes(norm(r.rater1)) && ['TP', 'FP'].includes(norm(r.rater2)));
+  const kappa = cohensKappa(both.map(r => norm(r.rater1)), both.map(r => norm(r.rater2)));
+
+  const groups = new Map();
+  for (const r of labelled) {
+    for (const key of [r.category, 'All core categories']) {
+      if (!groups.has(key)) { groups.set(key, { tp: 0, fp: 0 }); }
+      groups.get(key)[norm(r.final) === 'TP' ? 'tp' : 'fp']++;
+    }
+  }
+  console.log(`\nLabelled findings: ${labelled.length} of ${rows.length}. Cohen's kappa (rater1 vs rater2, n=${both.length}): ${kappa === null ? 'n/a' : kappa.toFixed(3)}\n`);
+  for (const [key, g] of groups) {
+    console.log(`${key.padEnd(28)} TP ${String(g.tp).padStart(4)}  FP ${String(g.fp).padStart(4)}  precision ${pct(computeMetrics(g.tp, g.fp, 0).precision)}`);
+  }
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const modeIdx = args.indexOf('--mode');
+  const mode = modeIdx !== -1 ? args[modeIdx + 1] : 'Release';
+  if (args[0] === '--label-sheet' && args[1]) { return writeLabelSheet(path.resolve(args[1]), mode); }
+  if (args[0] === '--score-labels' && args[1]) { return scoreLabels(path.resolve(args[1])); }
+  return controlledEvaluation();
+}
+
+main().catch(err => {
+  console.error(err.message || err);
+  process.exit(1);
+});

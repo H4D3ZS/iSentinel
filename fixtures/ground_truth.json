@@ -1,0 +1,420 @@
+{
+  "description": "Hand-written list of the issues seeded into each controlled fixture. A scanner finding counts as a true positive when its ruleId and file match an entry below (and the line, when one is given). Core categories only: HARDCODED_SECRET, INSECURE_STORAGE, API_SECURITY, AUTH_SESSION, ACCESS_CONTROL, WEBVIEW. Every unmatched finding is a false positive and every unmatched entry is a false negative.",
+  "fixtures": {
+    "VulnApp.ipa": {
+      "mode": "Release",
+      "expected": [
+        {
+          "ruleId": "HS-001",
+          "file": "VulnApp.app/VulnApp (binary strings)",
+          "note": "AWS key in binary strings"
+        },
+        {
+          "ruleId": "HS-002",
+          "file": "VulnApp.app/server.pem",
+          "note": "PEM private key with body"
+        },
+        {
+          "ruleId": "HS-003",
+          "file": "VulnApp.app/GoogleService-Info.plist",
+          "note": "Firebase client key, expected as LOW"
+        },
+        {
+          "ruleId": "HS-007",
+          "file": "VulnApp.app/Config.plist",
+          "note": "JWT shipped in bundled plist"
+        },
+        {
+          "ruleId": "HS-008",
+          "file": "VulnApp.app/VulnApp (binary strings)",
+          "note": "GitHub token in binary strings"
+        },
+        {
+          "ruleId": "IS-002",
+          "file": "VulnApp.app/VulnApp (binary strings)",
+          "note": "kSecAttrAccessibleAlways referenced"
+        },
+        {
+          "ruleId": "IS-003",
+          "file": "VulnApp.app/userData.sqlite",
+          "note": "plaintext SQLite header"
+        },
+        {
+          "ruleId": "IS-004",
+          "file": "VulnApp.app/Config.plist",
+          "note": "password key with value"
+        },
+        {
+          "ruleId": "IS-005",
+          "file": null,
+          "note": "entitlements lack default-data-protection (INFO)"
+        },
+        {
+          "ruleId": "IS-006",
+          "file": "VulnApp.app/Info.plist",
+          "note": "UIFileSharingEnabled in binary Info.plist"
+        },
+        {
+          "ruleId": "API-001",
+          "file": "VulnApp.app/VulnApp (binary strings)",
+          "note": "http://metrics..."
+        },
+        {
+          "ruleId": "API-002",
+          "file": "VulnApp.app/VulnApp (binary strings)",
+          "note": "access_token in URL query"
+        },
+        {
+          "ruleId": "API-003",
+          "file": null,
+          "note": "no pinning indicators (INFO)"
+        },
+        {
+          "ruleId": "API-006",
+          "file": "VulnApp.app/VulnApp (binary strings)",
+          "note": "staging-api host"
+        },
+        {
+          "ruleId": "API-007",
+          "file": "VulnApp.app/Info.plist",
+          "note": "NSAllowsArbitraryLoads in binary Info.plist"
+        }
+      ]
+    },
+    "SafeApp.ipa": {
+      "mode": "Release",
+      "expected": []
+    },
+    "VulnSource.zip": {
+      "mode": "Release",
+      "expected": [
+        {
+          "ruleId": "HS-001",
+          "file": "ios/VulnSource/NetworkManager.swift",
+          "line": 7
+        },
+        {
+          "ruleId": "HS-004",
+          "file": "ios/VulnSource/NetworkManager.swift",
+          "line": 8
+        },
+        {
+          "ruleId": "HS-005",
+          "file": "ios/VulnSource/NetworkManager.swift",
+          "line": 9
+        },
+        {
+          "ruleId": "API-001",
+          "file": "ios/VulnSource/NetworkManager.swift",
+          "line": 12
+        },
+        {
+          "ruleId": "API-006",
+          "file": "ios/VulnSource/NetworkManager.swift",
+          "line": 13
+        },
+        {
+          "ruleId": "API-002",
+          "file": "ios/VulnSource/NetworkManager.swift",
+          "line": 14
+        },
+        {
+          "ruleId": "HS-002",
+          "file": "ios/VulnSource/Resources/client_key.pem",
+          "line": 1
+        },
+        {
+          "ruleId": "API-013",
+          "file": "ios/VulnSource/SessionStore.swift",
+          "line": 9
+        },
+        {
+          "ruleId": "IS-001",
+          "file": "ios/VulnSource/SessionStore.swift",
+          "line": 10
+        },
+        {
+          "ruleId": "IS-002",
+          "file": "ios/VulnSource/SessionStore.swift",
+          "line": 22
+        },
+        {
+          "ruleId": "API-007",
+          "file": "ios/VulnSource/Info.plist"
+        },
+        {
+          "ruleId": "API-010",
+          "file": "ios/VulnSource/Info.plist"
+        },
+        {
+          "ruleId": "API-004",
+          "file": "ios/VulnSource/Info.plist"
+        },
+        {
+          "ruleId": "API-005",
+          "file": "ios/VulnSource/Info.plist"
+        },
+        {
+          "ruleId": "IS-006",
+          "file": "ios/VulnSource/Info.plist"
+        },
+        {
+          "ruleId": "IS-005",
+          "file": null,
+          "note": ".entitlements file lacks default-data-protection (INFO)"
+        },
+        {
+          "ruleId": "API-014",
+          "file": "android/app/src/main/AndroidManifest.xml",
+          "line": 9
+        },
+        {
+          "ruleId": "API-014",
+          "file": "android/app/src/main/res/xml/network_security_config.xml",
+          "line": 3
+        },
+        {
+          "ruleId": "API-013",
+          "file": "android/app/src/main/java/com/example/vulnsource/AuthRepository.kt",
+          "line": 13
+        },
+        {
+          "ruleId": "IS-007",
+          "file": "android/app/src/main/java/com/example/vulnsource/AuthRepository.kt",
+          "line": 14
+        },
+        {
+          "ruleId": "API-015",
+          "file": "android/app/src/main/java/com/example/vulnsource/AuthRepository.kt",
+          "line": 23
+        },
+        {
+          "ruleId": "API-015",
+          "file": "android/app/src/main/java/com/example/vulnsource/AuthRepository.kt",
+          "line": 27
+        },
+        {
+          "ruleId": "API-003",
+          "file": null,
+          "note": "no pinning indicators (INFO)"
+        },
+        {
+          "ruleId": "IS-009",
+          "file": "ios/VulnSource/SessionStore.swift",
+          "line": 40,
+          "note": ".noFileProtection write"
+        },
+        {
+          "ruleId": "AUTH-001",
+          "file": "android/app/src/main/java/com/example/vulnsource/LoginActivity.kt",
+          "line": 13,
+          "note": "password == \"admin123\""
+        },
+        {
+          "ruleId": "AUTH-003",
+          "file": "android/app/src/main/java/com/example/vulnsource/LoginActivity.kt",
+          "line": 15,
+          "note": "putBoolean(\"isLoggedIn\", true)"
+        },
+        {
+          "ruleId": "IS-010",
+          "file": "android/app/src/main/java/com/example/vulnsource/LoginActivity.kt",
+          "line": 17,
+          "note": "token interpolated into Log.d"
+        },
+        {
+          "ruleId": "AUTH-002",
+          "file": "android/app/src/main/java/com/example/vulnsource/LoginActivity.kt",
+          "line": 29,
+          "note": "authenticate(promptInfo) without CryptoObject"
+        },
+        {
+          "ruleId": "AC-003",
+          "file": "android/app/src/main/java/com/example/vulnsource/LoginActivity.kt",
+          "line": 36,
+          "note": "MODE_WORLD_READABLE"
+        },
+        {
+          "ruleId": "AC-004",
+          "file": "android/app/src/main/java/com/example/vulnsource/ApiService.kt",
+          "line": 9,
+          "note": "@GET(\"users/{userId}\") (INFO)"
+        },
+        {
+          "ruleId": "AC-004",
+          "file": "android/app/src/main/java/com/example/vulnsource/ApiService.kt",
+          "line": 12,
+          "note": "@DELETE(\"orders/{orderId}\") (INFO)"
+        },
+        {
+          "ruleId": "AC-004",
+          "file": "android/app/src/main/java/com/example/vulnsource/ApiService.kt",
+          "line": 22,
+          "note": "\"$baseUrl/invoices/$invoiceId\" (INFO)"
+        },
+        {
+          "ruleId": "WV-001",
+          "file": "android/app/src/main/java/com/example/vulnsource/WebViewActivity.kt",
+          "line": 14,
+          "note": "addJavascriptInterface"
+        },
+        {
+          "ruleId": "WV-002",
+          "file": "android/app/src/main/java/com/example/vulnsource/WebViewActivity.kt",
+          "line": 16,
+          "note": "allowUniversalAccessFromFileURLs = true"
+        },
+        {
+          "ruleId": "WV-003",
+          "file": "android/app/src/main/java/com/example/vulnsource/WebViewActivity.kt",
+          "line": 18,
+          "note": "allowFileAccess = true"
+        },
+        {
+          "ruleId": "WV-005",
+          "file": "android/app/src/main/java/com/example/vulnsource/WebViewActivity.kt",
+          "line": 20,
+          "note": "MIXED_CONTENT_ALWAYS_ALLOW"
+        },
+        {
+          "ruleId": "WV-004",
+          "file": "android/app/src/main/java/com/example/vulnsource/WebViewActivity.kt",
+          "line": 22,
+          "note": "debugging on without BuildConfig.DEBUG guard"
+        },
+        {
+          "ruleId": "WV-006",
+          "file": "android/app/src/main/java/com/example/vulnsource/WebViewActivity.kt",
+          "line": 24,
+          "note": "loadUrl(intent.getStringExtra(...)) with JavaScript on"
+        },
+        {
+          "ruleId": "AC-001",
+          "file": "android/app/src/main/AndroidManifest.xml",
+          "line": 19,
+          "note": "exported .WebViewActivity without permission"
+        },
+        {
+          "ruleId": "AC-002",
+          "file": "android/app/src/main/AndroidManifest.xml",
+          "line": 23,
+          "note": "exported .NotesProvider without permission"
+        },
+        {
+          "ruleId": "WV-007",
+          "file": "ios/VulnSource/BiometricLogin.swift",
+          "line": 6,
+          "note": "UIWebView"
+        },
+        {
+          "ruleId": "AUTH-002",
+          "file": "ios/VulnSource/BiometricLogin.swift",
+          "line": 10,
+          "note": "evaluatePolicy without SecAccessControl"
+        },
+        {
+          "ruleId": "AUTH-001",
+          "file": "ios/VulnSource/BiometricLogin.swift",
+          "line": 17,
+          "note": "pin == \"4321\""
+        },
+        {
+          "ruleId": "AC-004",
+          "file": "ios/VulnSource/BiometricLogin.swift",
+          "line": 22,
+          "note": "\"/orders/(orderId)\" (INFO)"
+        }
+      ]
+    },
+    "VulnApp.apk": {
+      "mode": "Release",
+      "expected": [
+        {
+          "ruleId": "HS-001",
+          "file": "classes.dex (strings)",
+          "note": "AWS key in DEX string table"
+        },
+        {
+          "ruleId": "HS-003",
+          "file": "resources.arsc (strings)",
+          "note": "Google key from google-services, expected as LOW"
+        },
+        {
+          "ruleId": "HS-005",
+          "file": "assets/config.json",
+          "line": 2,
+          "note": "db_password in bundled JSON"
+        },
+        {
+          "ruleId": "HS-007",
+          "file": "resources.arsc (strings)",
+          "note": "JWT in string resources"
+        },
+        {
+          "ruleId": "HS-008",
+          "file": "lib/arm64-v8a/libnative.so (strings)",
+          "note": "GitHub token in native library; x86_64 copy must not be reported"
+        },
+        {
+          "ruleId": "IS-003",
+          "file": "assets/userdata.db",
+          "note": "plaintext SQLite"
+        },
+        {
+          "ruleId": "IS-008",
+          "file": "AndroidManifest.xml",
+          "note": "android:allowBackup=true"
+        },
+        {
+          "ruleId": "API-001",
+          "file": "classes.dex (strings)",
+          "note": "http://tracking..."
+        },
+        {
+          "ruleId": "API-002",
+          "file": "classes.dex (strings)",
+          "note": "api_key in URL"
+        },
+        {
+          "ruleId": "API-003",
+          "file": null,
+          "note": "CertificatePinner class present but no pin value (INFO)"
+        },
+        {
+          "ruleId": "API-006",
+          "file": "classes.dex (strings)",
+          "note": "dev-api host"
+        },
+        {
+          "ruleId": "API-014",
+          "file": "AndroidManifest.xml",
+          "note": "usesCleartextTraffic=true"
+        },
+        {
+          "ruleId": "API-014",
+          "file": "res/xml/network_security_config.xml",
+          "note": "cleartextTrafficPermitted=true"
+        },
+        {
+          "ruleId": "API-016",
+          "file": "res/xml/network_security_config.xml",
+          "note": "user CAs trusted in base-config"
+        },
+        {
+          "ruleId": "AC-001",
+          "file": "AndroidManifest.xml",
+          "note": "exported .ShareReceiver without permission (binary manifest)"
+        },
+        {
+          "ruleId": "AC-002",
+          "file": "AndroidManifest.xml",
+          "note": "exported .FilesProvider without permission (binary manifest)"
+        }
+      ]
+    },
+    "SafeApp.apk": {
+      "mode": "Release",
+      "expected": []
+    }
+  }
+}

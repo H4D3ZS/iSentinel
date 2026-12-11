@@ -1,4 +1,5 @@
 import { Finding } from '../models';
+import { hasSymbol } from '../textScan';
 
 export function checkInsecureApis(binaryStrings: string[]): Finding[] {
   const findings: Finding[] = [];
@@ -23,7 +24,7 @@ export function checkInsecureApis(binaryStrings: string[]): Finding[] {
   const detectedBanned: string[] = [];
   for (const item of bannedFunctions) {
     // Check symbol names with leading underscore and standalone call patterns
-    if (text.includes(item.name) || binaryStrings.some(s => s === item.func || s === item.name)) {
+    if (hasSymbol(text, item.name)) {
       detectedBanned.push(`${item.func} (${item.cwe})`);
     }
   }
@@ -39,7 +40,7 @@ export function checkInsecureApis(binaryStrings: string[]): Finding[] {
       location: 'Application Mach-O Binary Import Symbols',
       recommendation: 'Replace legacy C functions with safe, bounded alternatives: use strlcpy/strncpy_s instead of strcpy, snprintf instead of sprintf, and fgets instead of gets.',
       cwe: 'CWE-676: Use of Potentially Dangerous Function',
-      owasp: 'M7: Client Code Quality'
+      owasp: 'M4: Insufficient Input/Output Validation'
     });
   }
 
@@ -47,7 +48,7 @@ export function checkInsecureApis(binaryStrings: string[]): Finding[] {
   const commandFunctions = ['_system', '_popen', '_execl', '_execve', '_execvp'];
   const detectedCommand: string[] = [];
   for (const cmd of commandFunctions) {
-    if (text.includes(cmd) || binaryStrings.some(s => s === cmd || s === cmd.substring(1))) {
+    if (hasSymbol(text, cmd)) {
       detectedCommand.push(cmd.substring(1));
     }
   }
@@ -63,7 +64,7 @@ export function checkInsecureApis(binaryStrings: string[]): Finding[] {
       location: 'Application Mach-O Binary Import Symbols',
       recommendation: 'Avoid spawning subshells or executing system binaries. Use native iOS Objective-C / Swift APIs or secure IPC protocols instead of system() or popen().',
       cwe: 'CWE-78: Improper Neutralization of Special Elements used in an OS Command',
-      owasp: 'M7: Client Code Quality'
+      owasp: 'M4: Insufficient Input/Output Validation'
     });
   }
 

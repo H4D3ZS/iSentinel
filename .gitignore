@@ -20,3 +20,9 @@ out/test-fixtures/*.html
 .DS_Store
 Thumbs.db
 *.vsix
+*.vsix*
+.vscode-test/
+tmp/
+
+# Website build output (deployed from here; the .vercel link stays local)
+web/site/

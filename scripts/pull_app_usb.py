@@ -1,3 +1,6 @@
+# NOTE: This helper pulls installed apps from a test iPhone over USB. The thesis evaluation is
+# limited to open-source apps (see Legal and Ethical Considerations), so use it only for apps
+# you built yourselves, never App Store apps you do not own the rights to.
 import socket
 import struct
 import plistlib
@@ -8,28 +11,52 @@ import zipfile
 import tempfile
 import shutil
 import paramiko
+import time
 
-def get_device_id():
+
+def device_password():
+    """SSH password for the test device: ISENTINEL_SSH_PASSWORD, otherwise prompt. Never hardcode it."""
+    import getpass
+    return os.environ.get('ISENTINEL_SSH_PASSWORD') or getpass.getpass('iPhone SSH password: ')
+
+def get_usbmux_socket():
+    if os.path.exists('/var/run/usbmuxd'):
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.connect('/var/run/usbmuxd')
+            return s
+        except Exception:
+            pass
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.connect(('127.0.0.1', 27015))
-    req = plistlib.dumps({'MessageType': 'Listen', 'ClientVersionString': 'py-usbmux', 'ProgName': 'isentinel'})
-    s.sendall(struct.pack('<IIII', len(req) + 16, 1, 8, 1) + req)
+    return s
 
-    # Result
-    h = s.recv(16)
-    l, _, _, _ = struct.unpack('<IIII', h)
-    s.recv(l - 16)
+def get_device_id(wait_for_device=False, timeout=30):
+    start = time.time()
+    while True:
+        try:
+            s = get_usbmux_socket()
+            req = plistlib.dumps({'MessageType': 'ListDevices', 'ClientVersionString': 'py-usbmux', 'ProgName': 'isentinel'})
+            s.sendall(struct.pack('<IIII', len(req) + 16, 1, 8, 1) + req)
+            h = s.recv(16)
+            l, _, _, _ = struct.unpack('<IIII', h)
+            data = plistlib.loads(s.recv(l - 16))
+            s.close()
+            for d in data.get('DeviceList', []):
+                props = d.get('Properties', {})
+                if props.get('ConnectionType') == 'USB':
+                    return props.get('DeviceID')
+        except Exception:
+            pass
 
-    # Attached
-    h2 = s.recv(16)
-    l2, _, _, _ = struct.unpack('<IIII', h2)
-    data = plistlib.loads(s.recv(l2 - 16))
-    s.close()
-    return data.get('DeviceID', 12)
+        if not wait_for_device or (time.time() - start > timeout):
+            break
+        time.sleep(1)
+
+    raise ConnectionError("No USB iOS device found. Please ensure your iPhone XR is connected via USB, unlocked, and 'Trust' is accepted.")
 
 def open_usbmux_channel(device_id, remote_port=22):
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.connect(('127.0.0.1', 27015))
+    s = get_usbmux_socket()
     req = plistlib.dumps({
         'MessageType': 'Connect',
         'ClientVersionString': 'py-usbmux',
@@ -48,7 +75,9 @@ def open_usbmux_channel(device_id, remote_port=22):
         raise ConnectionError(f"usbmux connection failed with error {err_code}")
     return s
 
-def test_ssh(username='mobile', password='Programming123'):
+def test_ssh(username='mobile', password=None):
+    if password is None:
+        password = device_password()
     dev_id = get_device_id()
     print(f"[*] Found USB iOS Device (ID: {dev_id}). Connecting to port 22 over USB...")
     sock = open_usbmux_channel(dev_id, 22)
@@ -148,8 +177,8 @@ def dump_app(ssh, transport, app_path, output_dir):
     return final_ipa_path
 
 if __name__ == '__main__':
-    pwd = sys.argv[1] if len(sys.argv) > 1 else 'Programming123'
-    app_choice = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+    pwd = device_password()
+    app_choice = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     try:
         ssh, transport, apps = test_ssh('mobile', pwd)
         if apps:

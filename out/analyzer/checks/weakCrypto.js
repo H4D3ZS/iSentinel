@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.checkWeakCrypto = checkWeakCrypto;
+const textScan_1 = require("../textScan");
 function checkWeakCrypto(binaryStrings, allFilePaths) {
     const findings = [];
     const text = binaryStrings.join('\n');
@@ -30,7 +31,7 @@ function checkWeakCrypto(binaryStrings, allFilePaths) {
             location: 'Application Mach-O Binary Symbols',
             recommendation: 'Migrate to modern secure hash algorithms: SHA-256 (CC_SHA256), SHA-384, SHA-512, or SHA-3.',
             cwe: 'CWE-328: Use of Weak Hash',
-            owasp: 'M5: Insufficient Cryptography'
+            owasp: 'M10: Insufficient Cryptography'
         });
     }
     // 2. Deprecated / Weak Symmetric Ciphers (DES, 3DES, RC2, RC4, Blowfish)
@@ -58,7 +59,7 @@ function checkWeakCrypto(binaryStrings, allFilePaths) {
             location: 'Application Mach-O Binary Symbols',
             recommendation: 'Use AES-GCM (kCCAlgorithmAES with 256-bit keys and authenticated encryption) or modern Apple CryptoKit APIs.',
             cwe: 'CWE-327: Use of a Broken or Risky Cryptographic Algorithm',
-            owasp: 'M5: Insufficient Cryptography'
+            owasp: 'M10: Insufficient Cryptography'
         });
     }
     // 3. Electronic Codebook (ECB) Mode
@@ -73,7 +74,7 @@ function checkWeakCrypto(binaryStrings, allFilePaths) {
             location: 'Application Mach-O Binary Symbols',
             recommendation: 'Never use ECB mode for symmetric encryption. Use authenticated encryption modes such as GCM (Galois/Counter Mode) or CBC with HMAC integrity protection.',
             cwe: 'CWE-327: Use of a Broken or Risky Cryptographic Algorithm',
-            owasp: 'M5: Insufficient Cryptography'
+            owasp: 'M10: Insufficient Cryptography'
         });
     }
     // 4. Insecure / Predictable PRNG (rand, srand, random, srandom)
@@ -83,7 +84,7 @@ function checkWeakCrypto(binaryStrings, allFilePaths) {
         { sym: '_random', name: 'random()' },
         { sym: '_srandom', name: 'srandom()' }
     ];
-    const detectedPrng = weakPrng.filter(p => text.includes(p.sym)).map(p => p.name);
+    const detectedPrng = weakPrng.filter(p => (0, textScan_1.hasSymbol)(text, p.sym)).map(p => p.name);
     if (detectedPrng.length > 0) {
         findings.push({
             id: nextId(),
@@ -95,7 +96,7 @@ function checkWeakCrypto(binaryStrings, allFilePaths) {
             location: 'Application Mach-O Binary Import Symbols',
             recommendation: 'Use cryptographically secure random number generators: SecRandomCopyBytes() or arc4random_buf() on iOS.',
             cwe: 'CWE-338: Use of Cryptographically Weak Pseudo-Random Number Generator',
-            owasp: 'M5: Insufficient Cryptography'
+            owasp: 'M10: Insufficient Cryptography'
         });
     }
     return findings;

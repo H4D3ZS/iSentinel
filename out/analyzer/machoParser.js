@@ -34,6 +34,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.parseMachoBinary = parseMachoBinary;
+exports.extractEntitlementsXml = extractEntitlementsXml;
 const fs = __importStar(require("fs"));
 function parseMachoBinary(binaryPath) {
     const result = {
@@ -173,5 +174,29 @@ function parseMachoBinary(binaryPath) {
         // Graceful fallback
     }
     return result;
+}
+/**
+ * Returns the XML entitlements embedded in the code signature (CSMAGIC_EMBEDDED_ENTITLEMENTS,
+ * 0xfade7171), or '' when the binary is unsigned. Searching for the blob magic works for
+ * thin and fat binaries alike.
+ */
+function extractEntitlementsXml(binaryPath) {
+    try {
+        const buf = fs.readFileSync(binaryPath);
+        const magic = Buffer.from([0xfa, 0xde, 0x71, 0x71]);
+        let idx = buf.indexOf(magic);
+        while (idx !== -1 && idx + 8 <= buf.length) {
+            const length = buf.readUInt32BE(idx + 4);
+            if (length > 8 && idx + length <= buf.length) {
+                const xml = buf.toString('utf-8', idx + 8, idx + length);
+                if (xml.trimStart().startsWith('<?xml') && xml.includes('</plist>')) {
+                    return xml;
+                }
+            }
+            idx = buf.indexOf(magic, idx + 4);
+        }
+    }
+    catch { }
+    return '';
 }
 //# sourceMappingURL=machoParser.js.map

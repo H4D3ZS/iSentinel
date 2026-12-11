@@ -96,7 +96,7 @@ function checkPermissionsAndPrivacy(infoPlistPath) {
             location: 'Payload/*.app/Info.plist',
             recommendation: 'Provide clear, user-centric explanations in Info.plist explaining specifically why your application requires access to each hardware resource.',
             cwe: 'CWE-276: Incorrect Default Permissions',
-            owasp: 'M1: Improper Platform Usage'
+            owasp: 'M6: Inadequate Privacy Controls'
         });
     }
     // Report generic descriptions
@@ -111,7 +111,7 @@ function checkPermissionsAndPrivacy(infoPlistPath) {
             location: 'Payload/*.app/Info.plist',
             recommendation: 'Write informative, contextual descriptions explaining exactly how the requested user data will be utilized.',
             cwe: 'CWE-276: Incorrect Default Permissions',
-            owasp: 'M1: Improper Platform Usage'
+            owasp: 'M6: Inadequate Privacy Controls'
         });
     }
     // 2. Background Execution Modes Audit
@@ -129,7 +129,7 @@ function checkPermissionsAndPrivacy(infoPlistPath) {
                 location: 'Payload/*.app/Info.plist',
                 recommendation: 'Ensure background modes are strictly necessary for core functionality and comply with Apple App Store Review Guidelines.',
                 cwe: 'CWE-272: Least Privilege Violation',
-                owasp: 'M1: Improper Platform Usage'
+                owasp: 'M6: Inadequate Privacy Controls'
             });
         }
     }
@@ -150,7 +150,7 @@ function checkPermissionsAndPrivacy(infoPlistPath) {
                 location: 'Payload/*.app/Info.plist (CFBundleURLTypes)',
                 recommendation: 'Adopt Apple Universal Links (associated domains with apple-app-site-association) instead of custom URL schemes for secure inter-app communication.',
                 cwe: 'CWE-601: URL Redirection to Untrusted Site',
-                owasp: 'M1: Improper Platform Usage'
+                owasp: 'M6: Inadequate Privacy Controls'
             });
         }
     }

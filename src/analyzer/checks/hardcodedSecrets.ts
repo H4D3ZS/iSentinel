@@ -1,201 +1,276 @@
-import * as fs from 'fs';
 import * as path from 'path';
-import { Finding, SeverityLevel } from '../models';
+import { Finding, SeverityLevel, ConfidenceLevel, BinarySource, redactSecret } from '../models';
+import { readTextFile, isTextFile, lineAt, lineText, shannonEntropy, isPlaceholder, isTestOrDocPath, fingerprint } from '../textScan';
+import { relativeTo, readPlistAsText } from '../ipaExtractor';
 
-let findingCounter = 0;
-function nextId(prefix: string): string {
-  return `${prefix}-${String(++findingCounter).padStart(3, '0')}`;
-}
+/**
+ * Hardcoded Secrets Detection Module (thesis Scope, submodules):
+ *   API Key Detection         -> HS-001 AWS, HS-003 Google, HS-004 Stripe, HS-006 generic API key / secret
+ *   Access Token Detection    -> HS-007 generic token / JWT, HS-008 GitHub, HS-009 Slack
+ *   Hardcoded Password        -> HS-005
+ *   Private Key Detection     -> HS-002
+ *
+ * Provider rules run before the generic ones, and a value matched once is not reported again.
+ * Keys placed in URL query strings are owned by the API & Network module (API-002).
+ */
 
 interface SecretPattern {
   id: string;
   label: string;
   pattern: RegExp;
+  /** Capture group holding the secret value (0 = whole match). */
+  valueGroup: number;
   severity: SeverityLevel;
+  /** Generic keyword rules need an entropy check and placeholder filtering; provider prefixes do not. */
+  generic: boolean;
+  /** Minimum Shannon entropy for generic rules. Human passwords are low-entropy, so HS-005 uses a lower bar. */
+  minEntropy?: number;
   description: string;
   recommendation: string;
   cwe: string;
-  owasp: string;
 }
+
+const KEYWORD_ASSIGN = (keywords: string) =>
+  new RegExp(`["']?(?:[A-Za-z0-9_]*[_\\-.]?)?(?:${keywords})["']?\\s*(?:[:=]|=>|:=|forKey:)\\s*@?["']([^"'\\s]{8,})["']`, 'gi');
 
 const SECRET_PATTERNS: SecretPattern[] = [
   {
     id: 'HS-001',
-    label: 'AWS Access Key',
-    pattern: /AKIA[0-9A-Z]{16}/g,
+    label: 'AWS Access Key ID',
+    pattern: /\b((?:AKIA|ASIA)[0-9A-Z]{16})\b/g,
+    valueGroup: 1,
     severity: 'CRITICAL',
-    description: 'An AWS Access Key ID was found hardcoded in the application. This allows unauthorized access to AWS services.',
-    recommendation: 'Remove hardcoded AWS credentials. Use IAM roles, environment-based injection, or a secrets manager. Never embed cloud credentials in application binaries.',
-    cwe: 'CWE-798',
-    owasp: 'M9: Insecure Data Storage'
+    generic: false,
+    description: 'An AWS access key ID was found hardcoded in the application. Together with its secret key it grants access to AWS services.',
+    recommendation: 'Remove the key and rotate it in AWS IAM. Mobile apps should obtain short-lived credentials (e.g. Amazon Cognito) or call AWS through a backend.',
+    cwe: 'CWE-798: Use of Hard-coded Credentials'
   },
   {
     id: 'HS-002',
-    label: 'Private Key Header',
-    pattern: /-----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g,
+    label: 'Private Key',
+    pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----/g,
+    valueGroup: 0,
     severity: 'CRITICAL',
-    description: 'A private key was found embedded in the application bundle. Exposure of private keys can lead to complete compromise of cryptographic protections.',
-    recommendation: 'Never embed private keys in application binaries or resources. Store keys in the iOS Keychain or use certificate pinning mechanisms that do not expose the raw private key.',
-    cwe: 'CWE-321',
-    owasp: 'M5: Insufficient Cryptography'
+    generic: false,
+    description: 'A private key was found embedded in the application. Anyone who extracts the app can use it to impersonate the owner or decrypt protected data.',
+    recommendation: 'Remove the key from the app and revoke it. Generate keys on the device (Secure Enclave / Android Keystore) or keep them on a server.',
+    cwe: 'CWE-321: Use of Hard-coded Cryptographic Key'
   },
   {
     id: 'HS-003',
-    label: 'Firebase API Key',
-    pattern: /AIza[0-9A-Za-z\-_]{35}/g,
-    severity: 'HIGH',
-    description: 'A Google/Firebase API key was found in the application. Although Firebase keys are not secret by design, unrestricted keys can be abused for quota theft or unauthorized service access.',
-    recommendation: 'Restrict Firebase API key usage in the Google Cloud Console by HTTP referrers and API restrictions. Implement Firebase Security Rules to protect data.',
-    cwe: 'CWE-312',
-    owasp: 'M9: Insecure Data Storage'
+    label: 'Google API Key',
+    pattern: /\b(AIza[0-9A-Za-z\-_]{35})(?![0-9A-Za-z\-_])/g,
+    valueGroup: 1,
+    severity: 'MEDIUM',
+    generic: false,
+    description: 'A Google/Firebase API key was found. Google client keys are designed to ship in apps, but an unrestricted key can be abused for quota theft or to call paid APIs.',
+    recommendation: 'In Google Cloud Console, restrict the key to your app (iOS bundle ID / Android package and signing certificate) and to the APIs it needs. Enable Firebase App Check.',
+    cwe: 'CWE-798: Use of Hard-coded Credentials'
   },
   {
     id: 'HS-004',
     label: 'Stripe Secret Key',
-    pattern: /sk_(live|test)_[0-9a-zA-Z]{24,}/g,
+    pattern: /\b((?:sk|rk)_(?:live|test)_[0-9a-zA-Z]{24,})\b/g,
+    valueGroup: 1,
     severity: 'CRITICAL',
-    description: 'A Stripe secret key was found in the application. This allows full access to the Stripe account including charge creation and refunds.',
-    recommendation: 'Stripe secret keys must never be embedded in mobile applications. Use a backend server for all Stripe API calls and only use publishable keys on the client side.',
-    cwe: 'CWE-798',
-    owasp: 'M9: Insecure Data Storage'
-  },
-  {
-    id: 'HS-005',
-    label: 'Generic Password / Secret in String',
-    pattern: /(?:password|passwd|pwd|secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token|bearer)\s*[=:]\s*["']([^"']{6,})["']/gi,
-    severity: 'HIGH',
-    description: 'A variable or key assignment containing a password, secret, or API key was found with a hardcoded string value.',
-    recommendation: 'Do not hardcode credentials or secrets. Use the iOS Keychain to store sensitive values and retrieve them at runtime from a secure backend.',
-    cwe: 'CWE-259',
-    owasp: 'M9: Insecure Data Storage'
-  },
-  {
-    id: 'HS-006',
-    label: 'Generic Token Assignment',
-    pattern: /(?:token|secret|credential)\s*=\s*@?"[A-Za-z0-9+/=]{16,}"/g,
-    severity: 'HIGH',
-    description: 'A token or credential assignment was found with what appears to be a base64-encoded or raw credential string.',
-    recommendation: 'Remove hardcoded tokens. Use secure token storage in the Keychain and fetch tokens from a secure backend using proper authentication flows.',
-    cwe: 'CWE-312',
-    owasp: 'M9: Insecure Data Storage'
-  },
-  {
-    id: 'HS-007',
-    label: 'GitHub Personal Access Token',
-    pattern: /ghp_[A-Za-z0-9]{36}/g,
-    severity: 'CRITICAL',
-    description: 'A GitHub Personal Access Token was found in the application bundle. This grants access to GitHub repositories and account settings.',
-    recommendation: 'Revoke the exposed token immediately. Never embed GitHub tokens in mobile applications.',
-    cwe: 'CWE-798',
-    owasp: 'M9: Insecure Data Storage'
+    generic: false,
+    description: 'A Stripe secret or restricted key was found. Secret keys allow creating charges and refunds on the account.',
+    recommendation: 'Roll the key in the Stripe dashboard. Only publishable keys (pk_...) belong in a mobile app; secret-key calls must go through your backend.',
+    cwe: 'CWE-798: Use of Hard-coded Credentials'
   },
   {
     id: 'HS-008',
-    label: 'Slack Bot/App Token',
-    pattern: /xox[baprs]-[A-Za-z0-9\-]{10,}/g,
+    label: 'GitHub Token',
+    pattern: /\b((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,})\b/g,
+    valueGroup: 1,
+    severity: 'CRITICAL',
+    generic: false,
+    description: 'A GitHub access token was found. It grants access to repositories and account settings of its owner.',
+    recommendation: 'Revoke the token on GitHub immediately. Never embed GitHub tokens in mobile applications.',
+    cwe: 'CWE-798: Use of Hard-coded Credentials'
+  },
+  {
+    id: 'HS-009',
+    label: 'Slack Token',
+    pattern: /\b(xox[baprs]-[A-Za-z0-9\-]{10,})\b/g,
+    valueGroup: 1,
     severity: 'HIGH',
-    description: 'A Slack API token was found in the application. This can allow reading or posting to Slack workspaces.',
-    recommendation: 'Remove the Slack token from the application. Use a backend proxy to manage Slack integrations.',
-    cwe: 'CWE-798',
-    owasp: 'M9: Insecure Data Storage'
+    generic: false,
+    description: 'A Slack API token was found. It can be used to read or post messages in the Slack workspace.',
+    recommendation: 'Revoke the token in Slack and route Slack integrations through a backend.',
+    cwe: 'CWE-798: Use of Hard-coded Credentials'
+  },
+  {
+    id: 'HS-007',
+    label: 'JSON Web Token',
+    pattern: /\b(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g,
+    valueGroup: 1,
+    severity: 'HIGH',
+    generic: false,
+    description: 'A JSON Web Token (JWT) was found hardcoded. A valid token lets anyone call the API as the user or service it was issued to.',
+    recommendation: 'Do not ship tokens in the app. Obtain tokens at runtime through an authentication flow and store them in the Keychain / Android Keystore-backed storage.',
+    cwe: 'CWE-798: Use of Hard-coded Credentials'
+  },
+  {
+    id: 'HS-005',
+    label: 'Hardcoded Password',
+    pattern: KEYWORD_ASSIGN('password|passwd|pwd|passphrase'),
+    valueGroup: 1,
+    severity: 'HIGH',
+    generic: true,
+    minEntropy: 2.5,
+    description: 'A password appears to be assigned a hardcoded string value.',
+    recommendation: 'Remove hardcoded passwords. Credentials must come from the user or from a backend at runtime and be stored in the Keychain / Android Keystore.',
+    cwe: 'CWE-259: Use of Hard-coded Password'
+  },
+  {
+    id: 'HS-006',
+    label: 'Hardcoded API Key, Client Secret or Encryption Key',
+    pattern: KEYWORD_ASSIGN('api[_-]?key|apikey|client[_-]?secret|secret[_-]?key|app[_-]?secret|secret|encryption[_-]?key|aes[_-]?key|crypto[_-]?key|signing[_-]?key|private[_-]?key'),
+    valueGroup: 1,
+    severity: 'HIGH',
+    generic: true,
+    description: 'An API key, client secret or encryption key appears to be assigned a hardcoded string value. Anyone who extracts the app can read it.',
+    recommendation: 'Move secrets to a backend. If a key must ship in the app, restrict it on the provider side and treat it as public.',
+    cwe: 'CWE-798: Use of Hard-coded Credentials'
+  },
+  {
+    id: 'HS-007',
+    label: 'Hardcoded Access Token',
+    pattern: KEYWORD_ASSIGN('access[_-]?token|auth[_-]?token|bearer|refresh[_-]?token|token|credential'),
+    valueGroup: 1,
+    severity: 'HIGH',
+    generic: true,
+    description: 'An access or authentication token appears to be assigned a hardcoded string value.',
+    recommendation: 'Do not hardcode tokens. Obtain them at runtime and store them in the Keychain / Android Keystore-backed storage.',
+    cwe: 'CWE-798: Use of Hard-coded Credentials'
   }
 ];
 
+/** Google client keys that are meant to be public (Firebase config files, GoogleDataTransport SDK). */
+function classifyGoogleKey(value: string, relPath: string): { severity: SeverityLevel; title?: string; note?: string } {
+  const base = path.basename(relPath);
+  // The google-services Gradle plugin copies google-services.json into string resources (resources.arsc).
+  if (base === 'GoogleService-Info.plist' || base === 'google-services.json' || relPath.startsWith('resources.arsc')) {
+    return {
+      severity: 'LOW',
+      title: 'Firebase Client API Key in Configuration File',
+      note: 'This is the standard Firebase client configuration file, which is expected to ship with the app. It is reported as Low so you can confirm the key is restricted.'
+    };
+  }
+  if (value.startsWith('AIzaSyB4G40IhwotnuD26vAV')) {
+    return {
+      severity: 'INFO',
+      title: 'GoogleDataTransport Public SDK Key',
+      note: 'This key is compiled into Google\'s open-source GoogleDataTransport SDK for log delivery and is public by design.'
+    };
+  }
+  return { severity: 'MEDIUM' };
+}
+
 export function checkHardcodedSecrets(
   allFilePaths: string[],
-  binaryStrings: string[]
+  binarySources: BinarySource[],
+  rootDir: string
 ): Finding[] {
   const findings: Finding[] = [];
-  const seen = new Set<string>();
+  const seenValues = new Set<string>();
 
-  function scanText(text: string, location: string): void {
-    for (const pattern of SECRET_PATTERNS) {
-      const matches = [...text.matchAll(pattern.pattern)];
-      for (const match of matches) {
-        let evidence = match[0].length > 120 ? match[0].slice(0, 120) + '...' : match[0];
-        let severity = pattern.severity;
-        let confidence: 'CONFIRMED' | 'HIGH' | 'MEDIUM' | 'LOW' = 'HIGH';
-        let title = `${pattern.label} Detected`;
-        let description = pattern.description;
+  function scanText(text: string, relPath: string, isBinary: boolean): void {
+    const inTestPath = isTestOrDocPath(relPath);
 
-        // Smart Heuristic 1: Private Key Verification
-        if (pattern.id === 'HS-002') {
-          const matchIdx = match.index || 0;
-          const surrounding = text.slice(matchIdx, matchIdx + 400);
-          const hasBase64Payload = /[A-Za-z0-9+/=]{40,}/.test(surrounding);
-          const hasEndTag = surrounding.includes('-----END');
+    for (const rule of SECRET_PATTERNS) {
+      rule.pattern.lastIndex = 0;
+      for (const match of text.matchAll(rule.pattern)) {
+        const value = match[rule.valueGroup] || match[0];
+        const index = match.index || 0;
 
-          if (hasBase64Payload || hasEndTag) {
-            confidence = 'CONFIRMED';
-            evidence = surrounding.slice(0, 140) + '...';
-          } else if (location.includes('Binary')) {
-            // Isolated PEM header string in compiled binary without key body (OpenSSL/BoringSSL format string)
-            confidence = 'LOW';
-            severity = 'INFO';
-            title = 'Cryptographic PEM Header Specifier in Binary';
-            description = 'An isolated PEM header string was detected in compiled binary strings without an accompanying private key payload. This is typically a format specifier string inside embedded TLS/crypto libraries (e.g. BoringSSL, OpenSSL) rather than a leaked private key.';
-          }
+        if (rule.id === 'HS-002') {
+          // An isolated PEM header (e.g. a format string inside OpenSSL/BoringSSL) is not a leaked key.
+          const tail = text.slice(index, index + 2000);
+          if (!tail.includes('-----END') || !/[A-Za-z0-9+/=]{40,}/.test(tail)) { continue; }
         }
 
-        // Smart Heuristic 2: Firebase API Key & GoogleDataTransport SDK Key
-        if (pattern.id === 'HS-003') {
-          if (evidence.startsWith('AIzaSyB4G40IhwotnuD26vAV')) {
-            // GoogleDataTransport / Firebase Firelog open-source SDK telemetry key
-            confidence = 'CONFIRMED';
-            severity = 'INFO';
-            title = 'GoogleDataTransport Public SDK Telemetry Key';
-            description = 'The detected API key (AIzaSyB4G40IhwotnuD26vAV...) is the public client telemetry identifier compiled into Google\'s open-source GoogleDataTransport / Firebase Firelog SDK for crash and log delivery (firebaselogging.googleapis.com). It is not an administrative secret and is intended to be client-facing.';
-          } else if (location.endsWith('GoogleService-Info.plist')) {
-            confidence = 'CONFIRMED';
-            severity = 'INFO';
-            title = 'Firebase Client Identifier (GoogleService-Info.plist)';
-            description = 'A Firebase API key was identified in GoogleService-Info.plist. This is standard client configuration for mobile Firebase apps; ensure in Google Cloud Console that this key has iOS Bundle ID restrictions and that Firebase App Check is enabled.';
-          } else {
-            confidence = 'HIGH';
-          }
+        if (rule.generic) {
+          if (isPlaceholder(value)) { continue; }
+          // Identifiers, URLs and words are not secrets; random-looking values are.
+          if (/^https?:|^[a-z]+(\.[a-z]+)+$|\s|^[a-z]+\/[a-z.+-]+$|%[@dsf]|\\\(/.test(value)) { continue; }
+          if (shannonEntropy(value) < (rule.minEntropy ?? 3.0)) { continue; }
+          // Key-name constants such as  static let YapPassword = "YapPassword"  are identifiers, not secrets.
+          // Only camelCase / snake_case identifiers are treated as names; "coredatapassword" stays a secret.
+          if (/^[A-Za-z_]+$/.test(value) && /[a-z][A-Z]|_/.test(value) && /(pass|pwd|token|secret|key|credential)/i.test(value)) { continue; }
+        } else if (isPlaceholder(value)) {
+          continue;
         }
 
-        // Smart Heuristic 3: High-entropy confirmed keys
-        if (pattern.id === 'HS-001' || pattern.id === 'HS-004' || pattern.id === 'HS-007') {
-          confidence = 'CONFIRMED';
+        const dedupeKey = `${relPath}:${value}`;
+        if (seenValues.has(dedupeKey)) { continue; }
+        seenValues.add(dedupeKey);
+
+        let severity = rule.severity;
+        let confidence: ConfidenceLevel = rule.generic ? 'MEDIUM' : 'HIGH';
+        let title = `${rule.label} Detected`;
+        let description = rule.description;
+
+        if (rule.id === 'HS-003') {
+          const g = classifyGoogleKey(value, relPath);
+          severity = g.severity;
+          if (g.title) { title = g.title; }
+          if (g.note) { description = `${description} ${g.note}`; }
+        }
+        if (rule.id === 'HS-004' && value.includes('_test_')) {
+          severity = 'MEDIUM';
+          title = 'Stripe Test-Mode Secret Key Detected';
+        }
+        if (inTestPath && severity !== 'INFO') {
+          confidence = 'LOW';
+          description = `${description} The file is in a test, sample or documentation path, so it may be an intentional example.`;
         }
 
-        const dedupeKey = `${pattern.id}:${evidence}:${location}:${title}`;
-        if (seen.has(dedupeKey)) { continue; }
-        seen.add(dedupeKey);
+        const redacted = rule.id === 'HS-002' ? `${value} [key body redacted]` : redactSecret(value);
+        const line = isBinary ? undefined : lineAt(text, index);
+        const evidence = line !== undefined
+          ? lineText(text, line).split(value).join(redacted).slice(0, 200)
+          : redacted;
 
         findings.push({
-          id: nextId('HS'),
+          id: rule.id,
+          ruleId: rule.id,
           category: 'HARDCODED_SECRET',
           title,
           severity,
           confidence,
           description,
           evidence,
-          location,
-          recommendation: pattern.recommendation,
-          cwe: pattern.cwe,
-          owasp: pattern.owasp
+          location: line !== undefined ? `${relPath}:${line}` : relPath,
+          file: relPath,
+          line,
+          recommendation: rule.recommendation,
+          cwe: rule.cwe,
+          owasp: 'M1: Improper Credential Usage',
+          masvs: 'MASVS-STORAGE-1, MASVS-CRYPTO-2',
+          fingerprint: fingerprint(value)
         });
       }
     }
   }
 
-  const textExtensions = new Set(['.plist', '.strings', '.json', '.js', '.swift', '.m', '.h', '.txt', '.xml', '.entitlements', '.xcconfig', '.env']);
-
   for (const filePath of allFilePaths) {
-    const ext = path.extname(filePath).toLowerCase();
-    if (textExtensions.has(ext)) {
-      try {
-        const content = fs.readFileSync(filePath, 'utf-8');
-        const relPath = filePath.split(/[/\\]Payload[/\\]/)[1] || path.basename(filePath);
-        scanText(content, relPath);
-      } catch {}
+    if (!isTextFile(filePath)) { continue; }
+    const content = readTextFile(filePath);
+    if (content !== null) {
+      scanText(content, relativeTo(rootDir, filePath), false);
+    } else if (filePath.endsWith('.plist')) {
+      // Binary plist: scan the decoded XML without line numbers.
+      scanText(readPlistAsText(filePath), relativeTo(rootDir, filePath), true);
     }
   }
 
-  const binaryText = binaryStrings.join('\n');
-  scanText(binaryText, 'Binary (Mach-O strings)');
+  for (const bin of binarySources) {
+    if (bin.strings.length > 0) {
+      scanText(bin.strings.join('\n'), bin.rel, true);
+    }
+  }
 
   return findings;
 }

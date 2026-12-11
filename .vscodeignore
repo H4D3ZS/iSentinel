@@ -1,8 +1,43 @@
 .vscode/**
-src/**
 .vscode-test/**
+src/**
+scripts/**
+fixtures/**
+out/test/**
+out/evaluation/**
+out/thesis_evaluation_results.*
+out/test-fixtures/**
+!out/test-fixtures/VulnApp.ipa
+!out/test-fixtures/VulnApp.apk
+**/*.map
 *.vsix
+*.vsix copy
 tsconfig.json
 verify.js
-out/test/**
-out/test-fixtures/**
+REVISIONS.md
+**/.DS_Store
+.gitignore
+# three.js: ship only what media/hub/game.js (imported by hub.js) loads (the module build, its core chunk and the used addons)
+node_modules/three/src/**
+node_modules/three/build/**
+!node_modules/three/build/three.module.min.js
+!node_modules/three/build/three.core.min.js
+node_modules/three/examples/**
+!node_modules/three/examples/jsm/math/**
+!node_modules/three/examples/jsm/renderers/CSS2DRenderer.js
+!node_modules/three/examples/jsm/loaders/GLTFLoader.js
+!node_modules/three/examples/jsm/utils/BufferGeometryUtils.js
+!node_modules/three/examples/jsm/environments/RoomEnvironment.js
+!node_modules/three/examples/jsm/postprocessing/EffectComposer.js
+!node_modules/three/examples/jsm/postprocessing/RenderPass.js
+!node_modules/three/examples/jsm/postprocessing/UnrealBloomPass.js
+!node_modules/three/examples/jsm/postprocessing/OutputPass.js
+!node_modules/three/examples/jsm/postprocessing/ShaderPass.js
+!node_modules/three/examples/jsm/postprocessing/MaskPass.js
+!node_modules/three/examples/jsm/postprocessing/Pass.js
+!node_modules/three/examples/jsm/shaders/CopyShader.js
+!node_modules/three/examples/jsm/shaders/LuminosityHighPassShader.js
+!node_modules/three/examples/jsm/shaders/OutputShader.js
+# the webview loads the robot from robot.glb.js (its CSP has no connect-src); the .glb is the source
+media/hub/assets/*.glb
+tmp/**

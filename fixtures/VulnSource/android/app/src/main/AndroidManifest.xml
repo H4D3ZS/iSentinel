@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.vulnsource">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="VulnSource"
+        android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/network_security_config">
+        <!-- Trap: the launcher activity has to be exported -->
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Seeded: exported screen with no permission -->
+        <activity android:name=".WebViewActivity" android:exported="true" />
+        <!-- Trap: exported receiver protected by a permission -->
+        <receiver android:name=".SyncReceiver" android:exported="true" android:permission="com.example.vulnsource.permission.SYNC" />
+        <!-- Seeded: exported provider with no permission -->
+        <provider android:name=".NotesProvider" android:authorities="com.example.vulnsource.notes" android:exported="true" />
+        <!-- Trap: exported provider with read and write permissions -->
+        <provider android:name=".ReportsProvider" android:authorities="com.example.vulnsource.reports" android:exported="true"
+            android:readPermission="com.example.vulnsource.permission.READ" android:writePermission="com.example.vulnsource.permission.WRITE" />
+        <!-- Trap: internal service -->
+        <service android:name=".UploadService" android:exported="false" />
+    </application>
+</manifest>
